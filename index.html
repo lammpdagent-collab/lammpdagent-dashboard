@@ -299,8 +299,8 @@
       .task-row.done .pin {
         opacity: 0.45;
       }
-      /* (0,4,0) —— done 已置頂基態 0.75；hover／focus 由後面兩條同 specificity 規則
-       * 打和取勝（hover 0.6、focus 1）。 */
+      /* (0,4,0) —— done 已置頂基態 0.75。呢個 rule group 嘅最終真相：基態 0.75；
+       * done 未置頂 hover 0.6、focus 1；done 已置頂 hover 0.75、focus 1（見後面各條）。 */
       .task-row.done .pin.pinned {
         opacity: 0.75;
       }
@@ -309,9 +309,14 @@
       .task-row.done .pin:hover {
         opacity: 0.6;
       }
-      /* (0,5,0) —— done 已置頂行 hover 唔應該比基態 0.75 更淡（hover 0.6 係為未置頂行設計）。 */
+      /* (0,5,0) —— done 已置頂 hover 維持基態 0.75（hover 0.6 係為未置頂行設計）；
+       * focus 由後面同 specificity 規則提返 1。 */
       .task-row.done .pin.pinned:hover {
         opacity: 0.75;
+      }
+      /* (0,5,0) —— hover 唔准壓過 focus：done 已置頂行同時 hover + 鍵盤 focus 時 ring 要實色。 */
+      .task-row.done .pin.pinned:focus-visible {
+        opacity: 1;
       }
       /* A：(0,4,0) 同 .task-row.done .pin.pinned 打和，寫喺後面取勝 —— done 行
        * focus 提返 1，實色 ring 對比 ≥ 3:1（group opacity 會連 outline 一齊乘）。 */
