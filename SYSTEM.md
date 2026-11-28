@@ -367,7 +367,7 @@ task 計數係**全檔行式**（`/^[-*]\s+\[[\sx]\]/i`），加 `##` 段落**�
 
 | # | 項目 | 影響 | 必須清於 |
 |---|---|---|---|
-| S1 | `skills/daily-briefing/SKILL.md` 第 29–39 行（Wikilink Detection）同第 76–78 行（唔讀 vault）矛盾；同 `specs/daily-briefing` 的 keyword 分類不一致 | **live drift**：agent 讀 briefing skill 會收到矛盾指示 | **下一個 briefing 相關 change 開始前** |
+| S1 | ~~`skills/daily-briefing/SKILL.md` 第 29–39 行（Wikilink Detection）同第 76–78 行（唔讀 vault）矛盾~~ | — | ✅ 2026-11-28 已清：刪 Vault Paths + Wikilink Detection，循環日改用 `cycle` 欄位，相關度改為「照 fetch.ts JSON」 |
 | S2 | `briefing/SOUL.patch.md` 已套用但仍在 repo（含 n8n credential ID，唔算機密） | 噪音；未來 agent 可能以為未套用 | 下次改 repo 時 |
 | S3 | ~~`PROJECT.md §2.2` 未登記 `briefing/**`、`n8n/**`、`SYSTEM.md`~~ | — | ✅ 2026-11-28 已補三行 |
 | S4 | ~~`PROJECT.md` §6/D7/§3 仍寫 n8n「現時無權威」~~ | — | ✅ 2026-11-28 三處已改（§3 SSOT、§6 表、D7）|
