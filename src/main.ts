@@ -52,7 +52,7 @@ import {
 } from './lib/store'
 import { syncWarnings } from './lib/syncStatus'
 import { orderTagsForTask, stripTag, toggleTagOnTask, validateTagName } from './lib/tagCatalog'
-import { isVisibleTask, sortTasks, tagUsageCounts, toggleStatus } from './lib/taskQuery'
+import { isVisibleTask, pinPatch, sortTasks, tagUsageCounts, toggleStatus } from './lib/taskQuery'
 import {
   addDays,
   formatDdMm,
@@ -833,11 +833,11 @@ function taskRowMarkup(task: TaskRow, state: AppState, expandedId: string | null
         <button type="button" class="check" data-action="toggle-done" data-task-id="${id}" aria-pressed="${done}" aria-label="${done ? '取消完成' : '標記完成'}">${done ? '✓' : ''}</button>
         <span class="task-title">${esc(task.title)}</span>
         <span class="task-meta">
-          ${task.pinned ? '<span title="置頂">📌</span>' : ''}
           ${task.status === 'park' ? '<span class="badge park">暫緩</span>' : ''}
           ${task.due_date === null ? '' : `<span>${esc(formatDdMm(task.due_date))}</span>`}
           <span class="prio-${esc(task.priority)}">${esc(PRIORITY_ZH[task.priority] ?? task.priority)}</span>
         </span>
+        <button type="button" class="pin${task.pinned ? ' pinned' : ''}" data-action="toggle-pin" data-task-id="${id}" aria-pressed="${task.pinned}" aria-label="置頂" title="${task.pinned ? '取消置頂' : '置頂'}">📌</button>
       </div>
       ${expanded ? taskDetailMarkup(task, state) : ''}
     </li>`
@@ -1150,6 +1150,9 @@ async function runAction(el: HTMLElement): Promise<void> {
     case 'toggle-done':
       await toggleDone(el.dataset.taskId ?? '')
       break
+    case 'toggle-pin':
+      await togglePin(el.dataset.taskId ?? '')
+      break
     case 'add-task':
       await addTask()
       break
@@ -1190,6 +1193,14 @@ async function toggleDone(taskId: string): Promise<void> {
       ? { status: nextStatus, completed_at: new Date().toISOString() }
       : { status: nextStatus, completed_at: null }
   await runOptimistic(taskId, patch, { status: nextStatus })
+}
+
+/** 置頂切換：只改 pinned（api 白名單已含），唔掂 status/priority/due_date/category/tags/notes；
+ *  樂觀更新 + 失敗還原 + toast 全部由 runOptimistic 統一（§4.4），唔另寫一套。 */
+async function togglePin(taskId: string): Promise<void> {
+  const task = store.getState().tasks.find((t) => t.id === taskId)
+  if (task === undefined) return
+  await runOptimistic(taskId, pinPatch(task))
 }
 
 async function toggleTaskTag(el: HTMLElement): Promise<void> {

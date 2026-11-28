@@ -287,6 +287,8 @@ Phase 完成後，**決策內容**唔再改。新決定寫入新 Phase 的記錄
 | D7 | ~~n8n workflow JSON 未版控~~ **已於 2026-11-28 解決**。`n8n/workflows/calendar-sync.json`（45 nodes）已入 git，實測 live（`~/.n8n/database.sqlite` 的 `calSyncWf0000001`）與快照 hash 完全相同（nodes `726fc031e39c855b`、connections `3a9f5c578a8f940a`，以 `npm run docs:check` 為準）。live 只有 1 個 workflow（唔係 7 個）。核對命令見 `SYSTEM.md §7` | — | ✅ 2026-11-28 | 已解決 |
 | D8 | 雲端 DB 冇任何備份（$0 tier 冇 PITR；n8n 未跑；owner 全部任務＋日曆資料得一份） | 誤刪／Supabase 故障／project 被 suspend = 冇得還 | **Phase 3 開始前**（最少手動 export 一次，存 repo 外） | 待處理 |
 | D9 | ~~work calendar credential 仍係 read-write scope~~ **已於 2026-11-27 解決**。改用 `googleOAuth2Api`（scope 欄位可編輯）建新 credential `GCalWorkRO000001`，scope = `https://www.googleapis.com/auth/calendar.readonly`。實測：讀取 7 個日曆成功、寫入（PATCH）回 **HTTP 403 insufficient authentication scopes**。舊 credential `Shzp0fV22UjLVEew` 已標記 DEPRECATED 並清除無效 token | — | ✅ 2026-11-27 | 已解決 |
+| D10 | `.pin`／`.check` 兩個 toggle 撳完之後焦點跌落 `<body>`（`restoreFocus` 只覆蓋 input/textarea/select），鍵盤用家每次要由頂重新 Tab；同一 toggle 連撳兩下，最終 DB 值由兩次 UPDATE 的 commit 次序決定（UI 最終收斂，但可能同最後一次意圖相反）。另：離線時 write timeout 要等約 20 秒才 rollback＋toast；每次 tasks UPDATE 都 debounce 重算全表 tag 使用次數 | 鍵盤／慢網體驗；兩個 toggle 同款，屬既有行為唔係新 regression | 下次改 task row 互動（要一次過修 `.check` 同 `.pin`） | 待處理（2026-11-29 記錄，來源：置頂功能第 2 輪 review m5／m6／n4／n6） |
+| D11 | `.pin`／`.check` 用 `opacity` 表達淡化狀態，而 `opacity` 係 group opacity，會連 `outline`（focus ring）一齊乘；`forced-colors` 模式只覆寫顏色、唔覆寫 opacity，所以最需要 focus ring 的使用者受害最大。現時靠 `.task-row.done .pin:focus-visible { opacity: 1 }` 逐個狀態補救 | 每新增一個淡化狀態就要補一條規則，容易再翻發（置頂功能第 2 輪就係咁樣引入 regression） | 下次 a11y 統一（連 `.check`） | 待處理（2026-11-29 記錄；正解＝把淡化搬去內層 `<span aria-hidden>`，`outline` 留喺 button） |
 
 修完後在「狀態」欄打 ✅ 並保留行（作為歷史）。「永久接受」都可以，但要寫明理由，唔好留空白。
 

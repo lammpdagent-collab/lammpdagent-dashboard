@@ -69,17 +69,17 @@
 
 ### Requirement: 任務行可一鍵置頂與取消置頂
 
-系統 SHALL 在每個任務行右側提供一個置頂切換控制，未置頂與已置頂兩種狀態在視覺上可分辨（已置頂以 📌 顯示）。點擊未置頂的任務即寫入 `pinned=true`，該任務立即排到未完成任務的最前；點擊已置頂的任務即寫入 `pinned=false`，該任務按 `pinned → park → priority → due_date → created_at` 重新定位。置頂只改 `pinned`，不得改動 `status`、`priority`、`due_date`、`category`、`tags` 或 `notes`；已完成的任務即使置頂仍排在列表最後。切換採樂觀更新，寫入失敗時圖示還原、位置復原，並顯示「⚠️ 儲存失敗，已還原」toast。
+系統 SHALL 在每個任務行右側提供一個置頂切換控制，未置頂與已置頂兩種狀態在視覺上可分辨（未置頂以低對比 📌、已置頂以實色 📌 顯示）。點擊未置頂的任務即寫入 `pinned=true`，該任務立即排到所有未置頂的未完成任務之前；點擊已置頂的任務即寫入 `pinned=false`，該任務按 `pinned → park → priority → due_date → created_at` 重新定位。置頂只改 `pinned`，不得改動 `status`、`priority`、`due_date`、`category`、`tags` 或 `notes`；已完成的任務即使置頂仍排在列表最後。切換採樂觀更新，寫入失敗時圖示還原、位置復原，並顯示「⚠️ 儲存失敗，已還原」toast。
 
 #### Scenario: 點擊未置頂任務的置頂控制
 
 - **WHEN** 使用者點擊一個 `pinned=false` 任務的置頂控制
-- **THEN** 該任務 `pinned` 變為 `true`、立即排到未完成任務的最前，圖示變為 📌
+- **THEN** 該任務 `pinned` 變為 `true`、立即排到所有 `pinned=false` 的未完成任務之前，圖示變為實色 📌
 
 #### Scenario: 再點一次取消置頂
 
 - **WHEN** 使用者點擊一個 `pinned=true` 任務的置頂控制
-- **THEN** 該任務 `pinned` 變為 `false`，按排序規則重新定位，圖示還原為未置頂狀態
+- **THEN** 該任務 `pinned` 變為 `false`，按排序規則重新定位，圖示還原為低對比 📌
 
 #### Scenario: 置頂不影響其他欄位
 

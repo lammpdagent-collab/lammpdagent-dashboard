@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   compareTasks,
   isVisibleTask,
+  nextPinned,
+  pinPatch,
   sortTasks,
   tagUsageCounts,
   toggleStatus,
@@ -160,6 +162,24 @@ describe('toggleStatus（R3-1）', () => {
 
   it('park → done → 取消 → todo（唔還原 park）', () => {
     expect(toggleStatus(toggleStatus('park'))).toBe('todo')
+  })
+})
+
+describe('nextPinned（置頂切換）', () => {
+  it('兩向切換：false→true、true→false', () => {
+    expect(nextPinned(false)).toBe(true)
+    expect(nextPinned(true)).toBe(false)
+  })
+})
+
+describe('pinPatch（置頂 patch）', () => {
+  it('兩向：false→{pinned:true}、true→{pinned:false}', () => {
+    expect(pinPatch({ pinned: false })).toEqual({ pinned: true })
+    expect(pinPatch({ pinned: true })).toEqual({ pinned: false })
+  })
+
+  it('patch 只含 pinned 一個 key（送 DB 嘅 patch 只改 pinned 一欄）', () => {
+    expect(Object.keys(pinPatch({ pinned: false }))).toEqual(['pinned'])
   })
 })
 

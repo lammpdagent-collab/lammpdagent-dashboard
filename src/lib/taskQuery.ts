@@ -85,6 +85,23 @@ export function toggleStatus(current: TaskStatus): TaskStatus {
 }
 
 /**
+ * 置頂切換：兩態取反。排序唔喺呢度處理 —— compareTasks 既有 pinned rank
+ * （未完成群第 2 級）會自動把 pinned=true 排到最前 / 取消後歸位。
+ */
+export function nextPinned(current: boolean): boolean {
+  return !current
+}
+
+/**
+ * 置頂 patch：只含 pinned 一個 key（回傳型別即契約，唔用 TaskPatch 全 9 欄 Partial）。
+ * 日後若有人喺度多加 status／priority，Object.keys 嗰條測試會紅
+ * （用 Object.keys 唔用 toEqual —— toEqual 會忽略 undefined 值）。
+ */
+export function pinPatch(task: Pick<TaskRow, 'pinned'>): Pick<TaskRow, 'pinned'> {
+  return { pinned: nextPinned(task.pinned) }
+}
+
+/**
  * R1-5：tag 使用次數 = 全部 `deleted_at` 為 NULL 任務嘅 tags 欄逐項計數
  * （含已 done 嘅舊任務）。輸入一般係 api.fetchTaskTagRows 嘅結果
  * （只揀 tags + deleted_at 兩欄；deleted_at 恒為 null —— 查詢已過濾）。

@@ -253,6 +253,71 @@
         border-color: var(--accent);
         color: #fff;
       }
+      .pin {
+        flex: none; /* 唔被壓縮 */
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.75rem;
+        height: 1.75rem;
+        padding: 0;
+        background: none;
+        border: 0;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 0.9rem; /* 較 task-meta（0.8rem）略大，避免 emoji 過細 */
+        line-height: 1;
+        opacity: 0.55; /* 未置頂：低對比 📌（m10：0.35 → 0.55） */
+        transition: opacity 0.15s ease;
+      }
+      .pin:hover {
+        opacity: 0.7;
+      }
+      .pin.pinned {
+        opacity: 1; /* 已置頂：實色 📌＋底色＋邊框 cue（opacity／顏色／形狀三通道） */
+        background: var(--accent-soft);
+        border: 1px solid var(--accent);
+      }
+      /* m3：未置頂按鈕整體低 opacity 連 focus ring 都淡化 —— keyboard focus 要完整可見。
+       * (0,2,0) 同 .pin.pinned 同 specificity，寫喺後面靠 source order 取勝，
+       * focused 嘅已置頂按鈕先會維持 opacity: 1；
+       * 若同時 hover，.pin.pinned:hover (0,3,0) 會贏 —— 舊值 0.85，現已改為 opacity:1 + brightness(0.92)。 */
+      .pin:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        opacity: 1;
+      }
+      /* n1：(0,3,0) 壓過 .pin.pinned (0,2,0) 同 .pin:hover (0,2,0) ——
+       * 已置頂 hover opacity 唔動，用 brightness(0.92) 整體加深（唔似 disabled fade）。 */
+      .pin.pinned:hover {
+        opacity: 1;
+        filter: brightness(0.92);
+      }
+      /* n3：done 行 pin 淡化。(0,3,0) 壓過 .pin / .pin:hover / .pin:focus-visible /
+       * .pin.pinned（全部 ≤ 0,2,0）—— done 行 focus 由 .task-row.done .pin:focus-visible
+       * 提返 1（opacity 係 group opacity，會連 outline 一齊乘，所以必須提返）。 */
+      .task-row.done .pin {
+        opacity: 0.45;
+      }
+      /* (0,4,0) —— done 已置頂基態 0.75；hover／focus 由後面兩條同 specificity 規則
+       * 打和取勝（hover 0.6、focus 1）。 */
+      .task-row.done .pin.pinned {
+        opacity: 0.75;
+      }
+      /* B：(0,4,0) 壓過 .task-row.done .pin (0,3,0) —— done 未置頂 hover 由 0.45
+       * 提到 0.6，唔再係死 rule。 */
+      .task-row.done .pin:hover {
+        opacity: 0.6;
+      }
+      /* (0,5,0) —— done 已置頂行 hover 唔應該比基態 0.75 更淡（hover 0.6 係為未置頂行設計）。 */
+      .task-row.done .pin.pinned:hover {
+        opacity: 0.75;
+      }
+      /* A：(0,4,0) 同 .task-row.done .pin.pinned 打和，寫喺後面取勝 —— done 行
+       * focus 提返 1，實色 ring 對比 ≥ 3:1（group opacity 會連 outline 一齊乘）。 */
+      .task-row.done .pin:focus-visible {
+        opacity: 1;
+      }
       /* 完成項：變灰 + 刪除線（位置排最後由排序邏輯負責） */
       .task-row.done .task-title {
         color: #9ca3af;
