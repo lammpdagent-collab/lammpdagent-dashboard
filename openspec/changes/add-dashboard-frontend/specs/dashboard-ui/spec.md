@@ -67,6 +67,35 @@
 - **WHEN** 頁面載入時查詢任務
 - **THEN** 只取 `status <> 'done'` 或 `completed_at` 屬於今日的記錄；昨日或更早完成的任務不會出現在列表
 
+### Requirement: 任務行可一鍵置頂與取消置頂
+
+系統 SHALL 在每個任務行右側提供一個置頂切換控制，未置頂與已置頂兩種狀態在視覺上可分辨（已置頂以 📌 顯示）。點擊未置頂的任務即寫入 `pinned=true`，該任務立即排到未完成任務的最前；點擊已置頂的任務即寫入 `pinned=false`，該任務按 `pinned → park → priority → due_date → created_at` 重新定位。置頂只改 `pinned`，不得改動 `status`、`priority`、`due_date`、`category`、`tags` 或 `notes`；已完成的任務即使置頂仍排在列表最後。切換採樂觀更新，寫入失敗時圖示還原、位置復原，並顯示「⚠️ 儲存失敗，已還原」toast。
+
+#### Scenario: 點擊未置頂任務的置頂控制
+
+- **WHEN** 使用者點擊一個 `pinned=false` 任務的置頂控制
+- **THEN** 該任務 `pinned` 變為 `true`、立即排到未完成任務的最前，圖示變為 📌
+
+#### Scenario: 再點一次取消置頂
+
+- **WHEN** 使用者點擊一個 `pinned=true` 任務的置頂控制
+- **THEN** 該任務 `pinned` 變為 `false`，按排序規則重新定位，圖示還原為未置頂狀態
+
+#### Scenario: 置頂不影響其他欄位
+
+- **WHEN** 使用者置頂一個 `priority='low'`、有 `due_date` 的任務
+- **THEN** 除 `pinned` 外所有欄位不變，且該任務排在所有 `pinned=false` 的未完成任務之前
+
+#### Scenario: 已完成任務置頂後仍在最後
+
+- **WHEN** 使用者置頂一個 `status='done'` 的任務
+- **THEN** 該任務仍排在所有未完成任務之後（done 群組維持 `completed_at` 新者先）
+
+#### Scenario: 置頂寫入失敗時還原
+
+- **WHEN** 置頂的寫入請求被資料庫拒絕
+- **THEN** 圖示與位置還原到點擊前狀態，並顯示「⚠️ 儲存失敗，已還原」toast
+
 ### Requirement: 任務可新增並展開行內編輯
 
 系統 SHALL 容許使用者新增任務（只需輸入標題），並透過點擊任務行展開該行的編輯區，修改 `title`、`notes`、`due_date`、`priority`、`category` 與 tags。編輯採即時儲存：離開欄位即寫入資料庫，無「儲存」按鈕。
