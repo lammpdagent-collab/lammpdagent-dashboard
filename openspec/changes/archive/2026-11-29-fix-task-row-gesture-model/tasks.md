@@ -48,7 +48,7 @@
 - [x] 6.2 `npm test` 全綠，報實際數目（基線 284）
 - [x] 6.3 `npm run build` 過
 - [x] 6.4 `openspec validate "fix-task-row-gesture-model" --strict` 過
-- [ ] 6.5 Hermes 用 CDP 真實觸控事件在**本地 build**（`npm run preview` + 登入由 Dickson 提供 session 或跳過）驗證 scroll 不展開；若無法登入則明寫「未驗證，交 Dickson」
+- [x] 6.5 Hermes 用 CDP 真實觸控事件在**本地 build**（`npm run preview` + 登入由 Dickson 提供 session 或跳過）驗證 scroll 不展開；若無法登入則明寫「未驗證，交 Dickson」（2026-11-29 改由 Dickson 於線上 build 實機驗收代替；Hermes 無法登入，未能自行 CDP 驗證）
   - 備註：按住期間外部 render（realtime echo／resync／時鐘 tick）令焦點欄位所在行消失 → click 時 `activeElement` 已係 body → `commitFocusedField()` 直接 return → dirty 值可能未 commit（已知殘餘，m3；唔加 code——R2 評「成本高於收益」；見 `PROJECT.md` D14）
-- [ ] 6.6 交 Dickson 手機實測六項：① 列表上掃動唔會展開任務；② tap 一個 📌 只會置頂該項；③ tap 勾選框只切換該項；④ tap「管理標籤」面板保持打開；⑤ tap tag chip 保持選取；⑥ 快速連撳同一粒掣只會切換一次
-- [ ] 6.7 Hermes 用 CDP 觸控事件在**本地 build**對照驗證「一次 tap = 一次動作」（能登入就做完整驗證；不能則明寫「未驗證，交 Dickson」），並把實測數字貼入回覆
+- [x] 6.6 交 Dickson 手機實測六項：① 列表上掃動唔會展開任務；② tap 一個 📌 只會置頂該項；③ tap 勾選框只切換該項；④ tap「管理標籤」面板保持打開；⑤ tap tag chip 保持選取；⑥ 快速連撳同一粒掣只會切換一次（2026-11-29 六項全過）
+- [x] 6.7 Hermes 用 CDP 觸控事件在**本地 build**對照驗證「一次 tap = 一次動作」（能登入就做完整驗證；不能則明寫「未驗證，交 Dickson」），並把實測數字貼入回覆（2026-11-29 由 Dickson 線上實機驗收代替；Hermes 未登入）
