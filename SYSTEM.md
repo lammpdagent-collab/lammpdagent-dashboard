@@ -30,10 +30,9 @@
 
 **呢份文件唔係萬能藥。** 它令 drift 看得見，唔令 drift 唔可能發生。
 
-> ⚠️ **現狀（2026-11-28）**：`skills/daily-briefing/SKILL.md` 第 29–39 行的 Wikilink Detection 段落
-> **仍然未修**，同同一份文件第 76–78 行「briefing 唔再讀 vault」仍然矛盾。
-> 本檔記錄了這個 drift，但未清場。修法見 §13。
-> 未來 agent 睇完 §4 去 check SKILL.md，會即刻撞正這個已知 contradiction —— 這是預期，不是新發現。
+> ✅ **已清場（2026-11-29）**：`skills/daily-briefing/SKILL.md` 的 Wikilink Detection 段落已刪，
+> 只剩第 77 行「⚠️ briefing 唔再讀 vault」與第 214 行「唔好再讀 Google Calendar API 或 vault」兩處一致警告。
+> 2026-11-28 事故的 contradiction 已消失（見 §13 S1）。本節保留記錄，唔再屬「未修」。
 
 ---
 
@@ -412,7 +411,7 @@ task 計數係**全檔行式**（`/^[-*]\s+\[[\sx]\]/i`），加 `##` 段落**�
 | # | 項目 | 影響 | 必須清於 |
 |---|---|---|---|
 | S1 | ~~`skills/daily-briefing/SKILL.md` 第 29–39 行（Wikilink Detection）同第 76–78 行（唔讀 vault）矛盾~~ | — | ✅ 2026-11-28 已清：刪 Vault Paths + Wikilink Detection，循環日改用 `cycle` 欄位，相關度改為「照 fetch.ts JSON」 |
-| S2 | `briefing/SOUL.patch.md` 已套用但仍在 repo（含 n8n credential ID，唔算機密） | 噪音；未來 agent 可能以為未套用 | 下次改 repo 時 |
+| S2 | ~~`briefing/SOUL.patch.md` 已套用但仍在 repo（含 n8n credential ID，唔算機密）~~ | — | ✅ 2026-11-29 已清：刪檔（備份喺 `.ai/backup-20261129/`）。**實測 7 處改動只有 6 處套用**：改動 2／3／4／5／6／7 見 `personal-assistant/SOUL.md`（分類表 Supabase 落地欄、Step 2c、Step 2d、運作規則第 3 條、MODE 2 資料來源、MODE 3）；**改動 1（Step 1 回覆確認）未套用** —— 它主張「寫入成功唔需要再出聲」，與 `specs/capture-dual-write/spec.md` 的「Supabase 成功即回覆」requirement 相反，spec 勝出。原記錄「已套用」屬過度聲明 |
 | S3 | ~~`PROJECT.md §2.2` 未登記 `briefing/**`、`n8n/**`、`SYSTEM.md`~~ | — | ✅ 2026-11-28 已補三行 |
 | S4 | ~~`PROJECT.md` §6/D7/§3 仍寫 n8n「現時無權威」~~ | — | ✅ 2026-11-28 三處已改（§3 SSOT、§6 表、D7）|
 

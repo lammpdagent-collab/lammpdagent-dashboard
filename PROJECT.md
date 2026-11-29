@@ -55,7 +55,7 @@
 | 路徑 | 級別 | 角色 | 誰把關 | 幾時更新 | 進 git |
 |---|---|---|---|---|---|
 | `src/**`, `index.html`, `public/**` | **T1** | 前端實際行為 | opencode | 每次實作 | ✅ |
-| `briefing/**`（`fetch.ts`, `relevance.ts`, `SOUL.patch.md`）| **T1** | briefing 查詢層：HKT 時間窗、跨帳號去重、keyword 分類、JSON 契約 | opencode | 每次實作 | ✅ |
+| `briefing/**`（`fetch.ts`, `relevance.ts`）| **T1** | briefing 查詢層：HKT 時間窗、跨帳號去重、keyword 分類、JSON 契約 | opencode | 每次實作 | ✅ |
 | `n8n/workflows/**` | **T1** | n8n workflow 的版控快照（live 存喺 `~/.n8n/database.sqlite`）| Hermes（export）| n8n UI 改動後 | ✅ |
 | `tests/**` | **T1** | 行為的可執行證明 | opencode | 每次實作 | ✅ |
 | `scripts/**` | **T1** | 開發工具（`docs-check.ts` 等），唔影響 runtime | opencode | 新增工具時 | ✅ |
@@ -292,6 +292,7 @@ Phase 完成後，**決策內容**唔再改。新決定寫入新 Phase 的記錄
 | D12 | `scripts/backup.ts` 的 `main()` 把 fs／fetch／log 綁死，冇 deps 注入，所以「失敗 ⇒ exit 1／唔寫 manifest／唔 prune」呢條鐵律**冇測試守**（只係 prose + 人手驗）；分頁同 M1 已另有測試，剩低風險係「日後有人調換步驟次序」（例如先 prune 再抓表）而測試全綠 | 備份工具唯一價值係「可信」，鐵律失守係靜默事故 | 下次改 backup script 或加第二個排程（n8n 以外）時 | 待處理（2026-11-29 記錄；正解＝抽 `runBackup(deps)`，`main()` 只做 wiring。來源：備份工具第 1 輪 review M3） |
 | D13 | 任務展開區「＋ 新增」tag 輸入框打咗一半，tap **另一行行身** 會令 `toggleExpand` 收起輸入框 → 未提交 tag 名靜默丟失（無 toast）。屬既有行為（非本輪 regression），但註解曾誤寫成「唔會靜默消失」 | 使用者以為 tag 已加入 | 下次改 tag 輸入框／展開邏輯時 | 待處理（2026-11-29 記錄，來源：`fix-task-row-gesture-model` review R2 m2；正解＝收起先清 `tagInputTaskId`，切行時保留草稿） |
 | D14 | press→release 之間若有**外部 render**（realtime echo／resync／時鐘 tick）令焦點欄位所在行消失，`commitFocusedField()`（已搬去 click）會因 `activeElement` 變 `body` 而 return → dirty 值未寫入。窗口數十–數百 ms，且要該次 render 令欄位消失 | 極窄；未提交的編輯可能遺失 | 下次改 commit 時序時（要重新評估「按下即 commit」的得失） | 待處理（2026-11-29 記錄，來源：`fix-task-row-gesture-model` review R2 m3；已接受不作修，因為封死成本高於收益） |
+| D15 | 總覽 §10「未決定」Q 表仍列 **Q3／Q10／Q11**，實際已落地：Q3 早報格式 = code block（`skills/daily-briefing/SKILL.md` 第 35／256 行「ALWAYS wrap in code block」）；Q10 前端 host = GitHub Pages（`.github/workflows/deploy.yml` + `vite.config.ts` `base: '/lammpdagent-dashboard/'`）；Q11 Hermes 寫 Supabase = `SUPABASE_SERVICE_ROLE_KEY` 直寫繞 RLS（`AGENTS.md`「`.env` 真實 key（`service_role` 繞過 RLS）」+ `personal-assistant/SOUL.md` Step 2c）。**P2-14b** relevance filter 亦已實作（`src/lib/eventQuery.ts:115`，第 2–6 日只收 `relevance='linked'`） | 下一個 agent 會以為 4 項仍未決定，重開一輪決策 | 下次開總覽時 | ✅ 2026-11-29 已對賬：四項全部有實作憑證。總覽屬 T5，按 §2.2「只在架構級變更加註」，故**不回填 Q 表**，真相以本行 + 上述檔案為準 |
 
 修完後在「狀態」欄打 ✅ 並保留行（作為歷史）。「永久接受」都可以，但要寫明理由，唔好留空白。
 
