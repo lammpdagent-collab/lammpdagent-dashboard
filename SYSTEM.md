@@ -52,12 +52,17 @@
        │  → 寫 Google Calendar → **n8n 才拉入 Supabase**
        │  ⚠️ n8n 的 45 個 node 冇任何 email/IMAP 節點（2026-11-28 實測）
 ┌─ L1 n8n（host，localhost:5678）──────────────────────────┐
-│  live workflow: **1 個**（calSyncWf0000001 'calendar-sync'│
-│                          45 nodes，active）               │
+│  live workflow: **2 個**                                  │
+│    1. calSyncWf0000001 'calendar-sync' 45 nodes, active   │
+│    2. dbBackupWf000001 'db-backup' 2 nodes, active        │
+│       （每日 12:00 HKT → Execute Command → npm run backup）│
 │  儲存位置：`~/.n8n/database.sqlite`                       │
 │  ⚠️ `~/.n8n/workflows` 目錄**唔存在**（唔好照官方文件寫）  │
-│  權威：`n8n/workflows/calendar-sync.json`（repo 快照）    │
-│        ✅ 2026-11-28 核實與 live nodes hash 完全相同       │
+│  ⚠️ 啟動配置喺 `~/.n8n/start-n8n.bat`：                    │
+│     N8N_LISTEN_ADDRESS=localhost（綁 loopback，非 LAN）   │
+│     NODES_EXCLUDE=[]（啟用 executeCommand —— 2.x 預設停用）│
+│  權威：`n8n/workflows/*.json`（repo 快照）                │
+│        ✅ 2026-11-29 核實兩個快照與 live nodes hash 相同   │
 │  改動流程：n8n UI 改 → **即刻 export 落 repo**             │
 └───────────────────────────────────────────────────────────┘
               ↓ upsert

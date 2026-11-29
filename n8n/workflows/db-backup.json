@@ -1,0 +1,52 @@
+{
+  "id": "dbBackupWf000001",
+  "name": "db-backup",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 12 * * *"
+            }
+          ]
+        }
+      },
+      "id": "b1a1c0de-0001-4000-8000-000000000001",
+      "name": "每日 12:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-200, 0]
+    },
+    {
+      "parameters": {
+        "executeOnce": true,
+        "command": "cd /d C:\\Users\\User\\Documents\\GitHub\\lammpdagent-dashboard && npm run backup"
+      },
+      "id": "b1a1c0de-0001-4000-8000-000000000002",
+      "name": "執行 backup",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [40, 0]
+    }
+  ],
+  "connections": {
+    "每日 12:00": {
+      "main": [
+        [
+          {
+            "node": "執行 backup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Hong_Kong",
+    "executionOrder": "v1"
+  },
+  "active": true
+}
