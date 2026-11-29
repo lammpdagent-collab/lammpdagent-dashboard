@@ -21,7 +21,7 @@
 - 前端：Vite + TypeScript 靜態站，部署 GitHub Pages
 - 硬約束：**$0/月**（免費額度），單一 owner，繁體中文 UI
 
-五個 Phase：0 可行性 → 1 DB/Auth ✅ → 2 前端 ✅ → 3 Calendar Sync ✅ → 4 Telegram/Briefing ✅ → 5 vault 遷移（**2026-11-29 定：獨立試行，暫不遷移**；觀察期至 2026-12-13，見 `Phase 5 決策記錄.md`）
+五個 Phase：0 可行性 → 1 DB/Auth ✅ → 2 前端 ✅ → 3 Calendar Sync ✅ → 4 Telegram/Briefing ✅ → 5 vault 遷移（**已改寫：獨立試行，無限期並存，唔遷移唔退役**，2026-11-29 定；見 `openspec/specs/capture-dual-write` 同 `Phase 5 決策記錄.md`）
 
 ---
 
@@ -89,7 +89,7 @@
 |---|---|
 | `Documents/Agent/projects/學校進度表系統-開發記錄.md` | 另一個專案（2026-07），唔關事 |
 | `Documents/Agent/projects/學校進度表系統/`（整個目錄） | 同上，另一個專案的資產 |
-| `Documents/我的個人助理/**`（vault） | **唔屬本專案**。2026-11-29 定獨立試行：vault 保持原狀，仍由 3 個 cron 寫入（school sync ×2、過期清理、priority-recalc、週清理）；dashboard 唔讀唔寫 vault。原寫「現時只讀不改」係錯 —— cron 一直有寫入 |
+| `Documents/我的個人助理/**`（vault） | **唔屬本專案，長期並存**。2026-11-29 定獨立試行：vault 保持原狀、**無限期**運作，冇退役期限、冇遷移計劃；仍由 5 個 cron 寫入（school sync ×2、過期清理、priority-recalc、週清理）；dashboard 唔讀唔寫 vault。原寫「只讀不改」係錯 —— 唔會遷移，而且 cron 一直有寫入 |
 
 ---
 
@@ -321,4 +321,4 @@ Phase 完成後，**決策內容**唔再改。新決定寫入新 Phase 的記錄
 | 專案完結／停用 | §4 生命週期（要有「最終歸檔」規則）、§6（n8n／docker／`.env` 點處置） |
 | 改用 Supabase branch／多環境 | §2.2、§5（`db:check` 唔再夠）、§6 |
 | openspec 升級到行為唔同的版本 | §4.3 規則 A（依賴 1.6.0 實測行為）。**升級當下**就要喺 §7 開一項「重跑 §4.3 三個情況」，唔係等出事 |
-| Phase 5 vault 遷移完成 | §2.3、§3（vault 由「只讀」變資料源） |
+| ~~Phase 5 vault 遷移完成~~ **已作廢（2026-11-29）**：D2 定獨立試行，vault 無限期並存，唔會遷移 | ~~§2.3、§3~~ 唔再觸發 |
