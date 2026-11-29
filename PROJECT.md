@@ -21,7 +21,7 @@
 - 前端：Vite + TypeScript 靜態站，部署 GitHub Pages
 - 硬約束：**$0/月**（免費額度），單一 owner，繁體中文 UI
 
-五個 Phase：0 可行性 → 1 DB/Auth ✅ → 2 前端 ✅ → 3 Calendar Sync → 4 Telegram/Briefing → 5 vault 遷移
+五個 Phase：0 可行性 → 1 DB/Auth ✅ → 2 前端 ✅ → 3 Calendar Sync ✅ → 4 Telegram/Briefing ✅ → 5 vault 遷移（**2026-11-29 定：獨立試行，暫不遷移**；觀察期至 2026-12-13，見 `Phase 5 決策記錄.md`）
 
 ---
 
@@ -89,7 +89,7 @@
 |---|---|
 | `Documents/Agent/projects/學校進度表系統-開發記錄.md` | 另一個專案（2026-07），唔關事 |
 | `Documents/Agent/projects/學校進度表系統/`（整個目錄） | 同上，另一個專案的資產 |
-| `Documents/我的個人助理/**`（vault） | Phase 5 才遷移，現時只讀不改 |
+| `Documents/我的個人助理/**`（vault） | **唔屬本專案**。2026-11-29 定獨立試行：vault 保持原狀，仍由 3 個 cron 寫入（school sync ×2、過期清理、priority-recalc、週清理）；dashboard 唔讀唔寫 vault。原寫「現時只讀不改」係錯 —— cron 一直有寫入 |
 
 ---
 
