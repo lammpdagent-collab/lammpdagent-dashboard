@@ -23,6 +23,8 @@
 
 五個 Phase：0 可行性 → 1 DB/Auth ✅ → 2 前端 ✅ → 3 Calendar Sync ✅ → 4 Telegram/Briefing ✅ → 5 vault 遷移（**已改寫：獨立試行，無限期並存，唔遷移唔退役**，2026-11-29 定；見 `openspec/specs/capture-dual-write` 同 `Phase 5 決策記錄.md`）
 
+**資料保留期（2026-11-29 定案）**：`events` 全留、已完成任務全留、循環日**唔入** `events`（用 `cycle_days`）。三項都同 spec 現有 requirement 一致（`calendar-events`「事件歷史永久保留」、`task-management`「已完成任務永久保留」），所以**零改動、零 change**。前端只查 7 日窗、查詢端只顯示近期完成任務，所以保留期唔影響介面速度。
+
 ---
 
 ## 2. 資產登記（Asset Registry）
