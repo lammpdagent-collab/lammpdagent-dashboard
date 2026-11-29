@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "docs:check": "node --experimental-transform-types scripts/docs-check.ts",
+    "backup": "node --experimental-transform-types scripts/backup.ts",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
     "db:reset": "supabase db reset",

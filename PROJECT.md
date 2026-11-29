@@ -289,6 +289,7 @@ Phase 完成後，**決策內容**唔再改。新決定寫入新 Phase 的記錄
 | D9 | ~~work calendar credential 仍係 read-write scope~~ **已於 2026-11-27 解決**。改用 `googleOAuth2Api`（scope 欄位可編輯）建新 credential `GCalWorkRO000001`，scope = `https://www.googleapis.com/auth/calendar.readonly`。實測：讀取 7 個日曆成功、寫入（PATCH）回 **HTTP 403 insufficient authentication scopes**。舊 credential `Shzp0fV22UjLVEew` 已標記 DEPRECATED 並清除無效 token | — | ✅ 2026-11-27 | 已解決 |
 | D10 | `.pin`／`.check` 兩個 toggle 撳完之後焦點跌落 `<body>`（`restoreFocus` 只覆蓋 input/textarea/select），鍵盤用家每次要由頂重新 Tab；同一 toggle 連撳兩下，最終 DB 值由兩次 UPDATE 的 commit 次序決定（UI 最終收斂，但可能同最後一次意圖相反）。另：離線時 write timeout 要等約 20 秒才 rollback＋toast；每次 tasks UPDATE 都 debounce 重算全表 tag 使用次數 | 鍵盤／慢網體驗；兩個 toggle 同款，屬既有行為唔係新 regression | 下次改 task row 互動（要一次過修 `.check` 同 `.pin`） | 待處理（2026-11-29 記錄，來源：置頂功能第 2 輪 review m5／m6／n4／n6） |
 | D11 | `.pin`／`.check` 用 `opacity` 表達淡化狀態，而 `opacity` 係 group opacity，會連 `outline`（focus ring）一齊乘；`forced-colors` 模式只覆寫顏色、唔覆寫 opacity，所以最需要 focus ring 的使用者受害最大。現時靠 `.task-row.done .pin:focus-visible { opacity: 1 }` 逐個狀態補救 | 每新增一個淡化狀態就要補一條規則，容易再翻發（置頂功能第 2 輪就係咁樣引入 regression） | 下次 a11y 統一（連 `.check`） | 待處理（2026-11-29 記錄；正解＝把淡化搬去內層 `<span aria-hidden>`，`outline` 留喺 button） |
+| D12 | `scripts/backup.ts` 的 `main()` 把 fs／fetch／log 綁死，冇 deps 注入，所以「失敗 ⇒ exit 1／唔寫 manifest／唔 prune」呢條鐵律**冇測試守**（只係 prose + 人手驗）；分頁同 M1 已另有測試，剩低風險係「日後有人調換步驟次序」（例如先 prune 再抓表）而測試全綠 | 備份工具唯一價值係「可信」，鐵律失守係靜默事故 | 下次改 backup script 或加第二個排程（n8n 以外）時 | 待處理（2026-11-29 記錄；正解＝抽 `runBackup(deps)`，`main()` 只做 wiring。來源：備份工具第 1 輪 review M3） |
 
 修完後在「狀態」欄打 ✅ 並保留行（作為歷史）。「永久接受」都可以，但要寫明理由，唔好留空白。
 
