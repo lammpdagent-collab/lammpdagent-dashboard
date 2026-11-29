@@ -17,7 +17,9 @@ import {
   parseKeep,
   planPrune,
   resolveBackupRoot,
+  runBackup,
   shouldPageOn,
+  type BackupDeps,
 } from '../scripts/backup.ts'
 
 // ---------------------------------------------------------------------------
@@ -408,5 +410,191 @@ describe('parseKeep', () => {
 
   it("'7' → 7（正常正整數照用）", () => {
     expect(parseKeep('7')).toBe(7)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// runBackup（v4 新增 —— 主流程鐵律契約：fake fs／fake fetchRows，零網絡、零真 fs）
+// ---------------------------------------------------------------------------
+
+/**
+ * 架空 in-memory fs：dirs（Set）＋files（Map）。rmSync／writeFileSync 真係改
+ * in-memory 狀態，「失敗後目錄內無 manifest」先有得斷言。events 逐格記低
+ * rm／write／fetch 次序，釘「開跑前清舊 manifest」喺抓表之前。
+ * 路徑規則：跟本檔頭註——測試內所有路徑一律用 path.join 砌。
+ */
+function makeFakeFs(init: { dirs: string[]; files: Record<string, string> }): {
+  fs: BackupDeps['fs']
+  rmCalls: Array<{ target: string; force: boolean | undefined; recursive: boolean | undefined }>
+  writeCalls: Array<{ path: string; data: string }>
+  events: string[]
+  hasFile: (p: string) => boolean
+  hasDir: (p: string) => boolean
+} {
+  const dirs = new Set(init.dirs)
+  const files = new Map(Object.entries(init.files))
+  const rmCalls: Array<{ target: string; force: boolean | undefined; recursive: boolean | undefined }> = []
+  const writeCalls: Array<{ path: string; data: string }> = []
+  const events: string[] = []
+  const fs: BackupDeps['fs'] = {
+    existsSync: (p) => dirs.has(p) || files.has(p),
+    mkdirSync: (p) => {
+      dirs.add(p)
+    },
+    rmSync: (p, opts) => {
+      rmCalls.push({ target: p, force: opts.force, recursive: opts.recursive })
+      events.push(`rm ${p}`)
+      files.delete(p)
+      if (opts.recursive === true) {
+        for (const f of [...files.keys()]) {
+          if (f === p || f.startsWith(`${p}${path.sep}`)) files.delete(f)
+        }
+        for (const d of [...dirs]) {
+          if (d === p || d.startsWith(`${p}${path.sep}`)) dirs.delete(d)
+        }
+      }
+    },
+    writeFileSync: (p, data) => {
+      writeCalls.push({ path: p, data })
+      events.push(`write ${p}`)
+      files.set(p, data)
+    },
+    readdirSync: (p) =>
+      [...dirs]
+        // p 可以係 env 原字串（'D:/db-backups'，前斜槓），而 d 係 path.join 砌嘅
+        // 平台分隔符路徑——真 fs 兩種都收，fake 都要：normalize 先比
+        .filter((d) => d !== p && path.dirname(d) === path.normalize(p))
+        .sort()
+        .map((d) => ({ name: path.basename(d), isDirectory: () => true })),
+  }
+  return { fs, rmCalls, writeCalls, events, hasFile: (p) => files.has(p), hasDir: (p) => dirs.has(p) }
+}
+
+/** runBackup deps：env 齊 key、BACKUP_ROOT=D:/db-backups、keep=14、now=本地 2026-11-29 正午。 */
+function makeDeps(overrides: {
+  env?: Record<string, string>
+  fetchRows?: BackupDeps['fetchRows']
+  fs?: BackupDeps['fs']
+  processEnv?: Record<string, string | undefined>
+}): BackupDeps {
+  return {
+    env: overrides.env ?? { VITE_SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k' },
+    argv: ['node', 'backup.ts'], // argv[2] undefined → 行預設根目錄流程
+    processEnv: overrides.processEnv ?? { BACKUP_ROOT: 'D:/db-backups', BACKUP_KEEP: '14' },
+    homeDir: 'C:/fake/home',
+    // 本地正午 —— todayISO 用本機時區 getter，正午喺任何 UTC offset 都唔會飄日
+    now: () => new Date(2026, 10, 29, 12, 0, 0),
+    fetchRows: overrides.fetchRows ?? (async () => []),
+    fs: overrides.fs ?? makeFakeFs({ dirs: [], files: {} }).fs,
+    log: () => {},
+  }
+}
+
+/**
+ * 15 個舊日期目錄（2026-01-01 起逐日 +1，absolute 路徑 under root）——
+ * 測試①／②共用：seed 呢批目錄令 readdirSync 有嘢掃、prune 路徑真係行得過。
+ */
+function makeOldDirs(root: string): string[] {
+  return Array.from({ length: 15 }, (_, i) =>
+    path.join(root, `2026-01-${String(i + 1).padStart(2, '0')}`),
+  )
+}
+
+describe('runBackup（主流程鐵律契約）', () => {
+  const ROOT = 'D:/db-backups'
+  const OUT_DIR = path.join(ROOT, '2026-11-29')
+
+  it('① 第 3 張表（cycle_days）fetchRows reject → ok=false、exitCode=1、零 manifest 寫入、零 prune rmSync', async () => {
+    // seed ROOT + 15 個舊日期目錄，令 prune 路徑真係行得過——唔 seed 嘅話
+    // existsSync(pruneRoot) 恆 false，prune 永遠走「跳過清理」，
+    // 下面「rmCalls 恰好 1 次」「零 recursive rm」就會變成空斷言（無論 prune 搬去邊都成立）。
+    const oldDirs = makeOldDirs(ROOT)
+    const fake = makeFakeFs({ dirs: [ROOT, ...oldDirs, OUT_DIR], files: {} })
+    const fetchRows: BackupDeps['fetchRows'] = async (tableName) => {
+      if (tableName === 'cycle_days') throw new BackupError('抓 cycle_days 失敗: boom')
+      return [{ id: tableName }]
+    }
+    const result = await runBackup(makeDeps({ fetchRows, fs: fake.fs }))
+    expect(result.ok).toBe(false)
+    expect(result.exitCode).toBe(1)
+    expect(result.outDir).toBe(OUT_DIR)
+    // 前 2 張成功已寫；manifest 一個都冇寫
+    expect(fake.writeCalls.map((w) => path.basename(w.path))).toEqual(['tasks.json', 'events.json'])
+    expect(fake.writeCalls.some((w) => path.basename(w.path) === 'manifest.json')).toBe(false)
+    // rmSync 只有開跑前嗰一下 manifest 清除（force）；失敗 run 零 prune（recursive 零次）
+    expect(fake.rmCalls).toHaveLength(1)
+    expect(fake.rmCalls[0]!.target).toBe(path.join(OUT_DIR, 'manifest.json'))
+    expect(fake.rmCalls[0]!.force).toBe(true)
+    expect(fake.rmCalls[0]!.recursive).toBeUndefined()
+    // 失敗 run 零 prune——seed 咗 ROOT 之下呢條先係真斷言（見上註釋）
+    expect(fake.rmCalls.filter((r) => r.recursive === true)).toHaveLength(0)
+  })
+
+  it('② 五表全成功 → manifest 恰好寫一次；prune rmSync 次數與標的 = planPrune 結果', async () => {
+    // root 本身（prune 前 existsSync 檢查用）+ 15 個舊日期目錄 + 今日 outDir
+    // → dated 共 16，keep=14 → plan 删最舊 2 個
+    const oldDirs = makeOldDirs(ROOT)
+    const fake = makeFakeFs({ dirs: [ROOT, ...oldDirs, OUT_DIR], files: {} })
+    const fetchRows: BackupDeps['fetchRows'] = async (tableName) => [{ id: tableName }]
+    const result = await runBackup(makeDeps({ fetchRows, fs: fake.fs }))
+    expect(result.ok).toBe(true)
+    expect(result.exitCode).toBe(0)
+    expect(result.outDir).toBe(OUT_DIR)
+    expect(fake.writeCalls).toHaveLength(6) // 5 表 json + manifest，恰好各一次
+    expect(fake.writeCalls.filter((w) => path.basename(w.path) === 'manifest.json')).toHaveLength(1)
+    const names = [...oldDirs.map((d) => path.basename(d)), '2026-11-29']
+    const expectedPrune = planPrune(names, 14) // ['2026-01-02', '2026-01-01']
+    const pruned = fake.rmCalls.filter((r) => r.recursive === true)
+    expect(pruned.map((r) => r.target)).toEqual(expectedPrune.map((d) => path.join(ROOT, d)))
+    expect(pruned).toHaveLength(planPrune(names, 14).length)
+    // in-memory 狀態真係反映：被 prune 嘅目錄已消失
+    for (const d of expectedPrune) expect(fake.hasDir(path.join(ROOT, d))).toBe(false)
+    // 次序釘死：manifest 寫入先於 prune（[3/4] → [4/4]）——
+    // 若 prune 成段搬到抓表／manifest 之前，呢條會紅。
+    expect(pruned.length).toBeGreaterThan(0) // 先斷言 prune 真係發生過（>0），否則下面次序斷言係空斷言
+    const manifestWriteIndex = fake.events.indexOf(`write ${path.join(OUT_DIR, 'manifest.json')}`)
+    expect(manifestWriteIndex).toBeGreaterThanOrEqual(0)
+    const firstPruneIndex = fake.events.findIndex((e) => e === `rm ${pruned[0]!.target}`)
+    expect(firstPruneIndex).toBeGreaterThan(manifestWriteIndex)
+  })
+
+  it('③ deps.env 缺 SUPABASE_SERVICE_ROLE_KEY → exitCode=1、fetchRows 零次、writeFileSync 零次、rmSync 零次、outDir=null', async () => {
+    const fake = makeFakeFs({ dirs: [], files: {} })
+    let fetchCount = 0
+    const fetchRows: BackupDeps['fetchRows'] = async () => {
+      fetchCount++
+      return []
+    }
+    const result = await runBackup(
+      makeDeps({ env: { VITE_SUPABASE_URL: 'https://x.supabase.co' }, fetchRows, fs: fake.fs }),
+    )
+    expect(result.ok).toBe(false)
+    expect(result.exitCode).toBe(1)
+    expect(result.outDir).toBeNull()
+    expect(fetchCount).toBe(0)
+    expect(fake.writeCalls).toHaveLength(0)
+    expect(fake.rmCalls).toHaveLength(0) // 缺 key 早退喺 resolve outDir／mkdir／rm 之前
+  })
+
+  it('④ 同日重跑中途失敗 → 開跑前已 rmSync 舊 manifest.json（失敗後目錄內無 manifest）', async () => {
+    const oldManifestPath = path.join(OUT_DIR, 'manifest.json')
+    const fake = makeFakeFs({ dirs: [OUT_DIR], files: { [oldManifestPath]: '{"stale":true}' } })
+    const fetchRows: BackupDeps['fetchRows'] = async (tableName) => {
+      fake.events.push(`fetch ${tableName}`)
+      if (tableName === 'events') throw new BackupError('抓 events 失敗: boom')
+      return [{ id: tableName }]
+    }
+    const result = await runBackup(makeDeps({ fetchRows, fs: fake.fs }))
+    expect(result.ok).toBe(false)
+    expect(result.exitCode).toBe(1)
+    // 舊 manifest 已喺抓表前被清走：in-memory 目錄內無 manifest，新嘅又未寫
+    expect(fake.hasFile(oldManifestPath)).toBe(false)
+    expect(fake.writeCalls.some((w) => w.path === oldManifestPath)).toBe(false)
+    // 次序釘死：rm manifest 先於任何 fetchRows
+    const rmIndex = fake.events.indexOf(`rm ${oldManifestPath}`)
+    const fetchIndex = fake.events.findIndex((e) => e.startsWith('fetch '))
+    expect(rmIndex).toBeGreaterThanOrEqual(0)
+    expect(fetchIndex).toBeGreaterThanOrEqual(0)
+    expect(rmIndex).toBeLessThan(fetchIndex)
   })
 })

@@ -54,6 +54,14 @@ import {
 } from './lib/store'
 import { syncWarnings } from './lib/syncStatus'
 import { orderTagsForTask, stripTag, toggleTagOnTask, validateTagName } from './lib/tagCatalog'
+import {
+  clearAllDrafts,
+  clearDraft,
+  MANAGE_DRAFT_KEY,
+  readDraft,
+  saveDraft,
+  taskDraftKey,
+} from './lib/tagDraft'
 import { isVisibleTask, pinPatch, sortTasks, tagUsageCounts, toggleStatus } from './lib/taskQuery'
 import {
   addDays,
@@ -131,6 +139,17 @@ let realtime: RealtimeHandle | null = null
 let tagInputTaskId: string | null = null
 /** render 後要把焦點交俾新開嘅 tag 輸入框（一次性）。 */
 let focusTagInputOnce = false
+/** 標籤輸入草稿（preserve-tag-draft）：key = `task:<taskId>` 或 `manage`。
+ *  onInput 即時同步（收起路徑多條、節點可能已被換走，唔喺收起時先讀 DOM）；
+ *  輸入框消失後保留，重開以 value 屬性預填。提交成功／任務被刪／登出先清。
+ *  唔入 store——UI 局部狀態。 */
+const tagDrafts = new Map<string, string>()
+/** 離開 ready view（login／blocked／error）統一出口：清草稿＋tag 輸入框狀態。 */
+function resetDraftUi(): void {
+  tagInputTaskId = null
+  focusTagInputOnce = false
+  clearAllDrafts(tagDrafts)
+}
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 /** 當次 pointer 手勢嘅目標（按下時鎖定）；click 時優先用佢，避免 mid-press render 令目標漂移。 */
 let pendingGesture: { actionEl: HTMLElement | null; tagEl: HTMLElement | null; rowEl: HTMLElement | null } | null = null
@@ -206,6 +225,7 @@ function onAuthEvent(event: AuthChangeEvent, session: Session | null): void {
       hadSession = false
       signingOut = false
       tagInputTaskId = null
+      clearAllDrafts(tagDrafts) // 登出 → 兩個輸入框草稿一併清走
       stopClock() // M3：登出清走時鐘
       void teardownRealtime() // 登出 → 零訂閱
       store.setState({
@@ -236,6 +256,7 @@ async function enterReady(): Promise<void> {
       // 閘口唔過（login / blocked / error）→ 零資料查詢、零訂閱、零時鐘
       stopClock()
       void teardownRealtime()
+      resetDraftUi()
       store.setState({ view, errorMsg: null })
       return
     }
@@ -245,6 +266,7 @@ async function enterReady(): Promise<void> {
   } catch (error) {
     console.warn('[enterReady] 失敗', error)
     stopClock() // N6：catch 係唯一冇清時鐘嘅出口——補返（見上：任何非 ready 出口都唔留時鐘）
+    resetDraftUi() // 離開 ready view → 草稿唔留到下一個 session
     store.setState({ view: 'error', errorMsg: messageOf(error) })
   } finally {
     entering = false
@@ -266,6 +288,7 @@ async function signOutNow(): Promise<void> {
     console.warn('[auth] signOut 失敗', error)
   }
   tagInputTaskId = null
+  clearAllDrafts(tagDrafts) // 同 SIGNED_OUT 分支同一待遇：草稿唔留過 session
   store.setState({ ...createInitialState(), view: 'login' }) // SIGNED_OUT event 冇 fire 時都保證返 login
 }
 
@@ -307,8 +330,10 @@ async function loadAll(mode: 'initial' | 'resync'): Promise<boolean> {
       if (isAuthError(failed.reason)) {
         stopClock() // M3：session 失效 → login view，時鐘一併清走
         await teardownRealtime()
+        resetDraftUi()
         store.setState({ view: 'login', errorMsg: '請重新登入' })
       } else {
+        resetDraftUi() // 離開 ready view → 草稿唔留到下一個 session
         store.setState({ view: 'error', errorMsg: messageOf(failed.reason) })
       }
     } else {
@@ -662,6 +687,9 @@ function restoreFocus(snapshot: FocusSnapshot | null): void {
   }
 }
 
+// 呢套 id-keyed 機制假設「同時只有一個 #new-tag-input」（expandedTaskId 只容一行展開）。
+// captureDrafts／restoreDrafts 只認元素 id，分唔到任務——現時安全只因為同時只有一行展開。
+// 若日後支援多行同時展開，標籤輸入框要改用 tagDrafts（按 taskId 分開），唔可以靠呢條路徑。
 const DRAFT_IDS = ['new-task-input', 'new-tag-input', 'manage-tag-input'] as const
 
 /** 非焦點中但已有文字嘅輸入框草稿（例如打咗「新增任務」標題未提交時 realtime 更新）。 */
@@ -692,7 +720,12 @@ function focusNewTagInputIfNeeded(): void {
   if (!focusTagInputOnce) return
   focusTagInputOnce = false
   const el = document.getElementById('new-tag-input')
-  if (el instanceof HTMLInputElement) el.focus({ preventScroll: true })
+  if (el instanceof HTMLInputElement) {
+    el.focus({ preventScroll: true })
+    // 草稿預填後光標放文字末端；markup 固定 type="text"，setSelectionRange 一定支援
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+  }
 }
 
 // --- 標記組裝 ---------------------------------------------------------------
@@ -892,7 +925,7 @@ function taskDetailMarkup(task: TaskRow, state: AppState): string {
         <button type="button" class="tag-chip add" data-action="add-tag" data-task-id="${id}">＋ 新增</button>
         ${
           tagInputTaskId === task.id
-            ? `<input id="new-tag-input" type="text" data-task-id="${id}" maxlength="40" placeholder="新標籤，Enter 確認" autocomplete="off" />`
+            ? `<input id="new-tag-input" type="text" data-task-id="${id}" maxlength="40" placeholder="新標籤，Enter 確認" autocomplete="off" value="${esc(readDraft(tagDrafts, taskDraftKey(task.id)) ?? '')}" />`
             : ''
         }
       </div>
@@ -924,7 +957,7 @@ function managePanelMarkup(state: AppState): string {
   return `
     <div class="manage-panel">
       <div class="add-row">
-        <input id="manage-tag-input" type="text" maxlength="40" placeholder="新增標籤到目錄" autocomplete="off" />
+        <input id="manage-tag-input" type="text" maxlength="40" placeholder="新增標籤到目錄" autocomplete="off" value="${esc(readDraft(tagDrafts, MANAGE_DRAFT_KEY) ?? '')}" />
         <button type="button" class="btn" data-action="manage-add">新增</button>
       </div>
       <ul class="manage-list">
@@ -1050,8 +1083,9 @@ function resolveGestureTarget(target: Element): {
  *    commit）。動作一律留待 click 派發。
  * 2. gate 內（鎖到非空白目標先）preventDefault：擋 mousedown 嘅焦點轉移——撳按鈕／
  *    tag chip／同一行行身都唔會 blur #new-tag-input，打咗一半嘅 tag 名保住；tap
- *    另一行行身屬例外（toggleExpand 會收起輸入框，未提交 tag 名會靜默丟棄，行為
- *    同 change 前一致，本 change 唔處理）。順道擋按住拖動嘅文字選取。唔做焦點保全
+ *    另一行行身會收起輸入框，但草稿已由 onInput 即時存入 tagDrafts——重開同一
+ *    輸入框時以 value 屬性預填（preserve-tag-draft-and-backup-rule）。順道擋按住
+ *    拖動嘅文字選取。唔做焦點保全
  *    （R1 已砍），preventDefault 只用嚟「唔換焦點」。三 null 早退喺佢之前：空白
  *    press、欄位內 press 照樣正常轉焦點。
  * 3. gate 內清組字狀態，唔 flush、唔排任何 render：N3 某啲 IME 路徑只 blur／唔出
@@ -1164,10 +1198,20 @@ function onChange(event: Event): void {
   commitField(target, field)
 }
 
-/** 筆記 textarea 自動高度（唔 commit——blur 先存）。 */
+/** 筆記 textarea 自動高度（唔 commit——blur 先存）；兩個標籤輸入框草稿即時入 tagDrafts。 */
 function onInput(event: Event): void {
   const target = event.target
   if (target instanceof HTMLTextAreaElement) autosize(target)
+  if (target instanceof HTMLInputElement) {
+    if (target.id === 'new-tag-input') {
+      const taskId = target.dataset.taskId
+      if (taskId !== undefined && taskId !== '') {
+        saveDraft(tagDrafts, taskDraftKey(taskId), target.value)
+      }
+    } else if (target.id === 'manage-tag-input') {
+      saveDraft(tagDrafts, MANAGE_DRAFT_KEY, target.value)
+    }
+  }
 }
 
 function onKeyDown(event: KeyboardEvent): void {
@@ -1476,6 +1520,7 @@ async function addTagToTask(taskId: string): Promise<void> {
   }
   mergeTag(store, row) // 本地即刻有（realtime INSERT 稍後 confirm，upsert 冪突）
   tagInputTaskId = null
+  clearDraft(tagDrafts, taskDraftKey(taskId)) // 提交成功 → 清草稿（驗證失敗／insertTag 失敗嘅早退路徑行唔到呢步，草稿自然保留）
   const task = store.getState().tasks.find((t) => t.id === taskId)
   if (task !== undefined && !task.tags.includes(name)) {
     // N7：insertTag 已成功——tag 已寫入 public.tags（design D2 接受嘅中間態），
@@ -1508,6 +1553,7 @@ async function addCatalogTag(): Promise<void> {
     const row = await withPendingWrite(() => insertTag(c, name))
     mergeTag(store, row)
     skipDraftRestore.add('manage-tag-input')
+    clearDraft(tagDrafts, MANAGE_DRAFT_KEY) // 提交成功 → 清草稿（下個 render value=""）
     input.value = ''
   } catch (cause) {
     console.warn('[addCatalogTag] 失敗', cause)
@@ -1581,7 +1627,8 @@ async function deleteTaskFlow(taskId: string): Promise<void> {
   if (taskId === '' || !store.getState().tasks.some((task) => task.id === taskId)) return
   const confirmed = await confirmDialog(DELETE_CONFIRM_TEXT)
   if (!confirmed) return // 取消／Esc／click outside → 任務不變
-  await runOptimistic(taskId, { deleted_at: new Date().toISOString() })
+  const deleted = await runOptimistic(taskId, { deleted_at: new Date().toISOString() })
+  if (deleted) clearDraft(tagDrafts, taskDraftKey(taskId)) // 任務被刪 → 草稿冇意義，清走
 }
 
 /** 共用兩步確認對話框（刪除任務／移除使用中 tag）。回 true = 確認。 */

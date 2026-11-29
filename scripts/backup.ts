@@ -176,8 +176,7 @@ export function parseKeep(raw: string | undefined, fallback = 14): number {
 // ---------------------------------------------------------------------------
 
 /** 本機時區 YYYY-MM-DD（唔用 toISOString() 免得 UTC 飄日）。 */
-function todayISO(): string {
-  const now = new Date()
+function todayISO(now: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0')
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
@@ -223,6 +222,137 @@ export async function fetchTableRows(
 }
 
 // ---------------------------------------------------------------------------
+// runBackup —— 可注入依賴嘅主流程（契約由 tests/backup.test.ts describe('runBackup') 釘住）
+// ---------------------------------------------------------------------------
+
+/** runBackup 嘅依賴邊界：所有 I/O（fs／fetch／時間／環境）都由外部注入。 */
+export interface BackupDeps {
+  /** 已 parse 嘅 .env（main 讀檔後傳入）。缺 key 判斷喺 runBackup 內做。 */
+  env: Record<string, string>
+  /** process.argv —— 只用 argv[2] 做 CLI 自訂 outDir。 */
+  argv: string[]
+  /** process.env —— BACKUP_ROOT／BACKUP_KEEP 優先於 .env。 */
+  processEnv: Record<string, string | undefined>
+  homeDir: string
+  now: () => Date
+  /** 逐表抓行：main 用 env 值包 fetchTableRows；測試注入 fake（唔發真網絡請求）。 */
+  fetchRows: (tableName: string, pk: string) => Promise<unknown[]>
+  /** fs I/O 邊界。runBackup 唔讀檔（.env 讀檔留喺 main，readFileSync 唔入 deps）。 */
+  fs: {
+    existsSync: (path: string) => boolean
+    mkdirSync: (path: string, options: { recursive: boolean }) => void
+    rmSync: (path: string, options: { force?: boolean; recursive?: boolean }) => void
+    // options 只收 BufferEncoding（runBackup 只傳 'utf8'）—— unknown 喺 strictFunctionTypes
+    // 之下冇法直接賦值 node:fs 嘅 writeFileSync（param 反變會打槍）
+    writeFileSync: (path: string, data: string, options?: BufferEncoding) => void
+    readdirSync: (
+      path: string,
+      options: { withFileTypes: true },
+    ) => Array<{ name: string; isDirectory(): boolean }>
+  }
+  log: (line: string) => void
+}
+
+export interface BackupResult {
+  ok: boolean
+  exitCode: number
+  /** 缺 key 早退（未 resolve outDir）→ null；其後失敗 → 已 resolve 嘅 outDir。 */
+  outDir: string | null
+}
+
+export async function runBackup(deps: BackupDeps): Promise<BackupResult> {
+  // 缺 key 判斷（由 main 搬入）：fail 喺任何 I/O 之前 —— fetchRows 零次、
+  // writeFileSync 零次，連開跑前嘅 manifest 清除都未去到（outDir 仍未 resolve）。
+  const missing = missingKeys(deps.env, ['VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'])
+  if (missing.length > 0) {
+    deps.log(`  FAIL .env 缺 key: ${missing.join('、')}`)
+    deps.log('')
+    deps.log('=== 結果：備份失敗 ===')
+    return { ok: false, exitCode: 1, outDir: null }
+  }
+  deps.log('  OK  必需 key 齊（值唔印）')
+
+  const cliArg = deps.argv[2]
+  const envValue = deps.processEnv.BACKUP_ROOT || deps.env['BACKUP_ROOT'] // process env 優先，其次 .env
+  const today = todayISO(deps.now())
+  const { root, outDir, pruneRoot, pruneSkippedReason } = resolveBackupRoot({
+    cliArg,
+    envValue,
+    homeDir: deps.homeDir,
+    today,
+  })
+  const keep = parseKeep(deps.processEnv.BACKUP_KEEP || deps.env['BACKUP_KEEP'])
+  // 已存在就照用，檔案直接 overwrite —— 同日重跑 idempotent，永不開 -2 後綴
+  deps.fs.mkdirSync(outDir, { recursive: true })
+  // 「冇 manifest = 不完整」呢個契約，要靠開跑前清走舊 manifest 先成立 ——
+  // 無清除嘅話，同日重跑中途失敗會殘留上一輪嘅 manifest，令當日備份被誤判為完整。
+  deps.fs.rmSync(path.join(outDir, 'manifest.json'), { force: true })
+
+  // [2/4] 抓表
+  deps.log('[2/4] 抓表（Range 分頁）')
+  const entries: Array<{ name: string; json: string }> = []
+  for (const t of TABLES) {
+    let rows: unknown[]
+    try {
+      rows = await deps.fetchRows(t.name, t.pk)
+    } catch (err) {
+      deps.log(`  FAIL ${t.name}: ${msg(err)}`)
+      deps.log('')
+      deps.log('=== 結果：備份失敗，未寫 manifest、未做保留清理 ===')
+      return { ok: false, exitCode: 1, outDir }
+    }
+    const json = JSON.stringify(rows, null, 1)
+    deps.fs.writeFileSync(path.join(outDir, `${t.name}.json`), json, 'utf8')
+    entries.push({ name: t.name, json })
+  }
+
+  // [3/4] manifest
+  deps.log('[3/4] manifest')
+  const manifest = buildManifest(entries, {
+    createdAt: deps.now().toISOString(),
+    projectHost: new URL(deps.env.VITE_SUPABASE_URL).host,
+  })
+  deps.fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 1), 'utf8')
+
+  // Summary
+  for (const t of TABLES) {
+    const m = manifest.tables[t.name]
+    deps.log(
+      `  OK  ${t.name.padEnd(13)}${`rows=${m.rows}`.padEnd(13)}bytes=${m.bytes}  sha256=${m.sha256.slice(0, 16)}`,
+    )
+  }
+  const sourceLabel =
+    cliArg !== undefined ? 'CLI' : envValue !== undefined && envValue.trim() !== '' ? 'env' : '預設家目錄'
+  deps.log(`  --  備份根目錄：${cliArg !== undefined ? outDir : root}（來源：${sourceLabel}）`)
+  if (pruneSkippedReason !== null) deps.log(`  --  ${pruneSkippedReason}`)
+  deps.log(`OUT_DIR: ${outDir}`)
+
+  // [4/4] 保留清理（鐵律：全部 5 表 + manifest 都成功先走到呢步）
+  deps.log('[4/4] 保留清理')
+  if (pruneRoot !== null) {
+    if (!deps.fs.existsSync(pruneRoot)) {
+      deps.log('  --  跳過清理（備份根目錄不存在）')
+    } else {
+      const names = deps.fs
+        .readdirSync(pruneRoot, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+      const toPrune = planPrune(names, keep)
+      if (toPrune.length === 0) {
+        deps.log('  --  冇嘢要刪')
+      } else {
+        for (const d of toPrune) deps.fs.rmSync(path.join(pruneRoot, d), { recursive: true })
+        deps.log(`  --  清理：刪 ${toPrune.length} 個舊備份（保留 ${keep} 日）: ${toPrune.join('、')}`)
+      }
+    }
+  }
+
+  deps.log('')
+  deps.log('=== 結果：備份完成 ===')
+  return { ok: true, exitCode: 0, outDir }
+}
+
+// ---------------------------------------------------------------------------
 // CLI 主流程
 // ---------------------------------------------------------------------------
 
@@ -232,7 +362,7 @@ async function main(): Promise<void> {
   console.log('=== backup ===')
   console.log('')
 
-  // [1/4] 讀 .env（必需 key；BACKUP_ROOT / BACKUP_KEEP 可選，唔入缺 key 檢查）
+  // [1/4] 讀 .env —— 讀檔（existsSync／readFileSync）留喺 main；缺 key 判斷喺 runBackup
   console.log('[1/4] 讀 .env')
   const envPath = path.join(repoRoot, '.env')
   if (!existsSync(envPath)) {
@@ -243,95 +373,19 @@ async function main(): Promise<void> {
     return
   }
   const env = parseEnv(readFileSync(envPath, 'utf8'))
-  const missing = missingKeys(env, ['VITE_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'])
-  if (missing.length > 0) {
-    console.log(`  FAIL .env 缺 key: ${missing.join('、')}`)
-    console.log('')
-    console.log('=== 結果：備份失敗 ===')
-    process.exitCode = 1
-    return
-  }
-  console.log('  OK  必需 key 齊（值唔印）')
-
-  const baseUrl = env.VITE_SUPABASE_URL.replace(/\/+$/, '')
-  const apiKey = env.SUPABASE_SERVICE_ROLE_KEY
-  const cliArg = process.argv[2]
-  const envValue = process.env.BACKUP_ROOT || env['BACKUP_ROOT'] // process env 優先，其次 .env
-  const today = todayISO()
-  const { root, outDir, pruneRoot, pruneSkippedReason } = resolveBackupRoot({
-    cliArg,
-    envValue,
+  const result = await runBackup({
+    env,
+    argv: process.argv,
+    processEnv: process.env,
     homeDir: homedir(),
-    today,
+    now: () => new Date(),
+    // 缺 key 時 runBackup 喺任何 I/O 前早退，呢個 closure 保證唔會被呼叫（tests ③ 釘住）
+    fetchRows: (tableName, pk) =>
+      fetchTableRows(env.VITE_SUPABASE_URL.replace(/\/+$/, ''), env.SUPABASE_SERVICE_ROLE_KEY, tableName, pk),
+    fs: { existsSync, mkdirSync, rmSync, writeFileSync, readdirSync },
+    log: (line) => console.log(line),
   })
-  const keep = parseKeep(process.env.BACKUP_KEEP || env['BACKUP_KEEP'])
-  // 已存在就照用，檔案直接 overwrite —— 同日重跑 idempotent，永不開 -2 後綴
-  mkdirSync(outDir, { recursive: true })
-  // 「冇 manifest = 不完整」呢個契約，要靠開跑前清走舊 manifest 先成立 ——
-  // 無清除嘅話，同日重跑中途失敗會殘留上一輪嘅 manifest，令當日備份被誤判為完整。
-  rmSync(path.join(outDir, 'manifest.json'), { force: true })
-
-  // [2/4] 抓表
-  console.log('[2/4] 抓表（Range 分頁）')
-  const entries: Array<{ name: string; json: string }> = []
-  for (const t of TABLES) {
-    let rows: unknown[]
-    try {
-      rows = await fetchTableRows(baseUrl, apiKey, t.name, t.pk)
-    } catch (err) {
-      console.log(`  FAIL ${t.name}: ${msg(err)}`)
-      console.log('')
-      console.log('=== 結果：備份失敗，未寫 manifest、未做保留清理 ===')
-      process.exitCode = 1
-      return
-    }
-    const json = JSON.stringify(rows, null, 1)
-    writeFileSync(path.join(outDir, `${t.name}.json`), json, 'utf8')
-    entries.push({ name: t.name, json })
-  }
-
-  // [3/4] manifest
-  console.log('[3/4] manifest')
-  const manifest = buildManifest(entries, {
-    createdAt: new Date().toISOString(),
-    projectHost: new URL(env.VITE_SUPABASE_URL).host,
-  })
-  writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 1), 'utf8')
-
-  // Summary
-  for (const t of TABLES) {
-    const m = manifest.tables[t.name]
-    console.log(
-      `  OK  ${t.name.padEnd(13)}${`rows=${m.rows}`.padEnd(13)}bytes=${m.bytes}  sha256=${m.sha256.slice(0, 16)}`,
-    )
-  }
-  const sourceLabel =
-    cliArg !== undefined ? 'CLI' : envValue !== undefined && envValue.trim() !== '' ? 'env' : '預設家目錄'
-  console.log(`  --  備份根目錄：${cliArg !== undefined ? outDir : root}（來源：${sourceLabel}）`)
-  if (pruneSkippedReason !== null) console.log(`  --  ${pruneSkippedReason}`)
-  console.log(`OUT_DIR: ${outDir}`)
-
-  // [4/4] 保留清理（鐵律：全部 5 表 + manifest 都成功先走到呢步）
-  console.log('[4/4] 保留清理')
-  if (pruneRoot !== null) {
-    if (!existsSync(pruneRoot)) {
-      console.log('  --  跳過清理（備份根目錄不存在）')
-    } else {
-      const names = readdirSync(pruneRoot, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-      const toPrune = planPrune(names, keep)
-      if (toPrune.length === 0) {
-        console.log('  --  冇嘢要刪')
-      } else {
-        for (const d of toPrune) rmSync(path.join(pruneRoot, d), { recursive: true })
-        console.log(`  --  清理：刪 ${toPrune.length} 個舊備份（保留 ${keep} 日）: ${toPrune.join('、')}`)
-      }
-    }
-  }
-
-  console.log('')
-  console.log('=== 結果：備份完成 ===')
+  process.exitCode = result.exitCode
 }
 
 // 只在直接執行時跑主流程（vitest import 呢個檔案唔會觸發）

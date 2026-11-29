@@ -99,9 +99,9 @@ export interface BackupDeps {
   processEnv: Record<string, string | undefined>
   homeDir: string
   now: () => Date
-  fetchRows: (baseUrl: string, apiKey: string, table: string, pk: string) => Promise<unknown[]>
-  fs: {                                // 只列實際用到的 6 個
-    existsSync, readFileSync, mkdirSync, rmSync, writeFileSync, readdirSync
+  fetchRows: (tableName: string, pk: string) => Promise<unknown[]>   // baseUrl／apiKey 由 main 的 closure 綁定
+  fs: {                                // 只列實際用到的 5 個（readFileSync 唔入 deps —— .env 讀檔留 main）
+    existsSync, mkdirSync, rmSync, writeFileSync, readdirSync
   }
   log: (line: string) => void
 }
@@ -119,8 +119,8 @@ export async function runBackup(deps: BackupDeps): Promise<BackupResult>
 
 `tests/backup.test.ts` 新增一組 `describe('runBackup', …)`，用記錄呼叫次序的 fake fs：
 
-1. 第 3 張表 `fetchRows` reject ⇒ `ok === false`、`exitCode === 1`、`writeFileSync` 從未寫 `manifest.json`、`planPrune` 對應的 `rmSync` 零次。
-2. 五表全成功 ⇒ `manifest.json` 寫入一次、prune 的 `rmSync` 次數 = `planPrune` 應刪數目。
+1. 第 3 張表 `fetchRows` reject ⇒ `ok === false`、`exitCode === 1`、`writeFileSync` 從未寫 `manifest.json`、`planPrune` 對應的 `rmSync` 零次。**測試前提**：fake fs 要 seed `ROOT` ＋ 15 個舊日期目錄，令 prune 路徑真的可達 —— 否則 `existsSync(pruneRoot)` 恆 false、prune 永遠跳過，「零 prune」變成空斷言（mutation 全綠）。
+2. 五表全成功 ⇒ `manifest.json` 寫入一次、prune 的 `rmSync` 次數 = `planPrune` 應刪數目；**次序**：`manifest.json` 的寫入必須先於任何 prune 的 `rmSync`（mutation：把 prune 搬去 manifest 之前要令測試紅）。
 3. `deps.env` 缺 `SUPABASE_SERVICE_ROLE_KEY` ⇒ `exitCode === 1`、`fetchRows` 零次、`writeFileSync` 零次。
 4. 同日重跑中途失敗 ⇒ 開跑前對 `manifest.json` 的 `rmSync` 有發生（即失敗後目錄內沒有 manifest）。
 
