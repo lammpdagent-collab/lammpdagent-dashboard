@@ -1,7 +1,7 @@
 # daily-briefing Specification
 
 ## Purpose
-TBD - created by archiving change add-daily-briefing. Update Purpose after archive.
+定義早報／午報的資料新鮮度檢查、時間窗查詢、跨帳號去重、相關性過濾、任務分級與 JSON 輸出契約。
 ## Requirements
 ### Requirement: Briefing 資料新鮮度檢查
 

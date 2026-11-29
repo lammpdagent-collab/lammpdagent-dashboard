@@ -1,7 +1,7 @@
 # tag-catalog Specification
 
 ## Purpose
-TBD - created by archiving change add-dashboard-frontend. Update Purpose after archive.
+定義 tag 目錄為獨立於任務的資料表、移除使用中 tag 的確認與批量清理、單一 owner 讀寫。
 ## Requirements
 ### Requirement: tag 目錄為獨立於任務的資料表
 

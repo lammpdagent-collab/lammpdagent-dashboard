@@ -1,7 +1,7 @@
 # ad-hoc-query Specification
 
 ## Purpose
-TBD - created by archiving change add-daily-briefing. Update Purpose after archive.
+定義「被動查詢」：使用者臨時問「今日／聽日有咩做」時，系統直接查 Supabase 並回傳固定 JSON 契約，唔經早報排程。
 ## Requirements
 ### Requirement: 被動查詢走 Supabase
 

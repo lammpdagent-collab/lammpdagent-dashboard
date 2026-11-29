@@ -1,7 +1,7 @@
 # cycle-day-calendar Specification
 
 ## Purpose
-TBD - created by archiving change add-dashboard-frontend. Update Purpose after archive.
+定義校曆循環日（Day A–F）以每日一行的對照表儲存、由 n8n 寫入、前端只讀查詢今日循環日，並保證循環日與日曆事件分開維護、互不覆蓋。
 ## Requirements
 ### Requirement: 校曆循環日以每日一行的對照表儲存
 

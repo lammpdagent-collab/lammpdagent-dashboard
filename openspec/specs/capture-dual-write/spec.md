@@ -1,7 +1,7 @@
 # capture-dual-write Specification
 
 ## Purpose
-TBD - created by archiving change add-daily-briefing. Update Purpose after archive.
+定義 capture 的雙寫契約：Supabase 為真相、vault 降為觀察標本，以及成功／失敗時的回覆時序。
 ## Requirements
 ### Requirement: Capture 優先寫入 Supabase
 

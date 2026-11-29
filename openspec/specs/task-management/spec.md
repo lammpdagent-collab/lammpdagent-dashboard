@@ -1,7 +1,7 @@
 # task-management Specification
 
 ## Purpose
-TBD - created by archiving change add-command-center-schema. Update Purpose after archive.
+定義任務資料模型：三態狀態（todo／done／park）、由資料庫維護修改時間、軟刪除、單一 owner 存取，以及 source_ref 來源去重。
 ## Requirements
 ### Requirement: 任務具備完整資料模型
 

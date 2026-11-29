@@ -1,7 +1,7 @@
 # calendar-sync Specification
 
 ## Purpose
-TBD - created by archiving change add-calendar-sync. Update Purpose after archive.
+定義 Google Calendar → Supabase 的同步：雙層排程、抓取窗口內清理、增量寫入、循環日派生、失敗記錄與不寫回 Google。
 ## Requirements
 ### Requirement: 同步以雙層排程執行
 

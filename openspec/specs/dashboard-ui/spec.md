@@ -1,7 +1,7 @@
 # dashboard-ui Specification
 
 ## Purpose
-TBD - created by archiving change add-dashboard-frontend. Update Purpose after archive.
+定義 dashboard 前端的登入權限、任務列表排序與行內操作、事件分組顯示、時間格式、錯誤狀態與手勢行為。
 ## Requirements
 ### Requirement: 前端只容許 owner 以 Google 登入後讀取資料
 

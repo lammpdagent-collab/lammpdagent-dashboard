@@ -1,7 +1,7 @@
 # sync-status Specification
 
 ## Purpose
-TBD - created by archiving change add-command-center-schema. Update Purpose after archive.
+定義每個同步來源各自一行的狀態語義（狀態值、時間戳、同步細節），供清理邏輯判斷抓取窗口、前端判斷資料新鮮度。
 ## Requirements
 ### Requirement: 每個同步來源各自一行狀態
 

@@ -1,7 +1,7 @@
 # calendar-events Specification
 
 ## Purpose
-TBD - created by archiving change add-command-center-schema. Update Purpose after archive.
+定義日曆事件在資料庫中的資料模型：複合 id 冪等、取消以標記表達、歷史永久保留、只讀與 realtime 推送。
 ## Requirements
 ### Requirement: 事件具備完整資料模型並以複合 id 保證冪等
 
