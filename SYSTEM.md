@@ -278,6 +278,45 @@ for label, live, s in [('nodes', json.loads(row[0]) if isinstance(row[0], str) e
 
 ---
 
+## 7b. 備份與還原（D8，2026-11-29 建立）
+
+| 項目 | 內容 |
+|---|---|
+| 排程 | n8n `db-backup`（`dbBackupWf000001`）每日 **12:05 HKT**（`5 12 * * *`，Asia/Hong_Kong） |
+| 做乜 | Execute Command → `cd <repo> && npm run backup`（= `scripts/backup.ts`） |
+| 落地 | `~/Backups/lammpdagent-dashboard/<YYYY-MM-DD>/`：5 個 `<table>.json` + `manifest.json`（rows／bytes／sha256） |
+| 保留 | 14 日（`BACKUP_KEEP`）；只掃 `^\d{4}-\d{2}-\d{2}$` 目錄，其他一律唔刪 |
+| 權威 | schema 由 `supabase/migrations/` → migrations + data-only 備份 = 可還原 |
+
+**為何係 12:05 而唔係 12:00**：calendar-sync 有兩個 schedule trigger（`0 * * * *` 同 `30 * * * *`），即每小時 :00 同 :30 跑。備份 5 張表係 5 個獨立 HTTP 請求、**冇 transaction**，若同 calSync 寫入交錯會得到「events 已更新、cycle_days 未更新」的不一致快照。
+
+**驗證一次跑（唔靠 UI）**：
+
+```bash
+# 1) n8n execution 紀錄（mode=trigger 才係自動跑；manual = UI 手動）
+node -e "
+const {DatabaseSync}=require('node:sqlite'),os=require('os');
+const db=new DatabaseSync(os.homedir()+'/.n8n/database.sqlite',{readOnly:true});
+console.log(db.prepare('select id,workflowId,mode,status,startedAt,stoppedAt from execution_entity order by id desc limit 5').all())"
+# 2) 備份檔時間 + 行數
+grep created_at ~/Backups/lammpdagent-dashboard/$(date +%F)/manifest.json
+```
+
+**還原 drill（實測 2026-11-29 通過）**：
+
+```bash
+supabase db reset                      # 套 3 個 migration（會清空本地 DB，只做本地）
+eval "$(supabase status -o env | grep -E '^(API_URL|SECRET_KEY)=' | sed 's/^/export /')"
+# 用 REST 依 FK 次序灌入：tags → cycle_days → system_meta → tasks → events（每批 500）
+# 再比對：HEAD + Prefer: count=exact 取 content-range 的行數；逐欄比對排除 trigger 改寫欄
+```
+
+實測結果：tasks 19／events 1,576／cycle_days 95／tags 2／system_meta 2 全部行數一致；events 逐欄**完全相同**；tasks 只有 `updated_at` 被 DB trigger 重寫（業務欄位全同）。→ 還原路徑可用。
+
+> ⚠️ 已知限制：備份非 transaction（同上）；`tasks.updated_at` 還原時會被 trigger 蓋成還原時間；離機副本**已決定不做**（Dickson 2026-11-29，硬碟壞 = 一齊冇）。
+
+---
+
 ## 8. 呢份文件唔應該做嘅事
 
 - ❌ 重複 `PROJECT.md §2.2` 的 L3 檔案清單 → 去 `PROJECT.md`
