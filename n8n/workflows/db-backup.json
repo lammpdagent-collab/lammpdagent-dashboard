@@ -17,18 +17,23 @@
       "name": "每日 12:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [-200, 0]
+      "position": [
+        -208,
+        0
+      ]
     },
     {
       "parameters": {
-        "executeOnce": true,
         "command": "cd /d C:\\Users\\User\\Documents\\GitHub\\lammpdagent-dashboard && npm run backup"
       },
       "id": "b1a1c0de-0001-4000-8000-000000000002",
       "name": "執行 backup",
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
-      "position": [40, 0]
+      "position": [
+        48,
+        0
+      ]
     }
   ],
   "connections": {
@@ -46,7 +51,8 @@
   },
   "settings": {
     "timezone": "Asia/Hong_Kong",
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "binaryMode": "separate"
   },
   "active": true
 }
