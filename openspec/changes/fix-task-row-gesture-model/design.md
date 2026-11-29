@@ -40,7 +40,7 @@
 
 ### D1 — 動作入口由 `pointerdown` 改為 `click`（核心決定）
 
-`onPointerDown` 只保留兩件事：`composing = false` + `flushCompositionRender()`（IME 清理）、`commitFocusedField()`（把焦點欄位的值落實）。動作一律搬到 `onClick`。`suppressedClick` 整個機制刪除。
+`onPointerDown` 只做鎖定：`pendingGesture = resolveGestureTarget(target)`、gate 內 `preventDefault()`、`composing = false`；**唔 commit、唔 flush、唔 render**（commit 搬去 `onClick` 兩個分支派發之前）。`suppressedClick` 整個機制刪除。
 
 - **為何這樣能同時修兩個 bug**：`pointerdown` 不再改動 DOM，所以按住期間列表穩定，tap 目標恆定；而瀏覽器對「構成捲動的手勢」不會派 `click`，所以 scroll 不會觸發動作。這兩件事都是瀏覽器原生語義，不是我們自己判斷「移動距離是否超過門檻」——後者需要自訂門檻、會誤判。
 - **否決的方案：保留 `pointerdown` 執行，只補擋 trailing click** —— 需要把 `suppressedClick` 由 identity 比對改為「下一次 click 一律吞掉」+ 超時清理，仍要靠自訂 flag 追蹤；而且按住期間列表依然會換走（視覺怪感保留）。改為 `click` 是更少狀態、更少邊界情況。
@@ -59,7 +59,7 @@
 一個 focused `<button>` 一旦被設 `disabled`，瀏覽器會即刻把焦點移去 `body`。所以：
 
 - 新增 `src/lib/toggleGuard.ts`：`createToggleGuard()` → `{ begin(key), end(key), isBusy(key) }`，key = `toggleKey(taskId, action)` = `${taskId}:${action}`。同一 key in-flight 時 `begin` 回 `false`，呼叫方直接 `return`。
-- 控制元素在 in-flight 時由 `setToggleBusy(taskId, action, busy)` 加／除 `aria-disabled="true"` 與 `data-busy`，**不動** `disabled`。
+- 控制元素在 in-flight 時由 `setToggleBusy(taskId, action, busy)` 加／除 `aria-disabled="true"`，**不動** `disabled`。（`data-busy` 已刪：無消費者——busy 標示只靠 `aria-disabled` 屬性。）
 - 不用既有 `setActionBusy`（它設 `btn.disabled`）—— 該函式只服務 `add-task` 這種不需要保留焦點的按鈕。
 - **否決的方案：per-task 寫入隊列** —— 需要定義「第一次失敗 rollback 之後第二次寫咩值」，屬新契約、改動面大；`aria-disabled` + guard 令第二次意圖根本不存在。
 
@@ -87,12 +87,12 @@
 
 ### D7 — 按下時鎖定目標（press-time target locking）
 
-`pointerdown` 除了 `commitFocusedField()`，還會把當次手勢解析出的目標存入 `pendingGesture = { actionEl, tagEl, rowEl }`（按下位置無目標時存 `{null,null,null}`，令「按住空白再放開喺按鈕上」不會觸發動作）。`onClick` 依 `event.detail` 分辨來源：
+`pointerdown` 只解析並鎖定目標（唔 commit）。`onClick` 依 `event.detail` 分辨來源：
 
 - `detail === 0`（鍵盤 Enter／Space 產生的 click）→ 由 event target 現場解析，與 D1 相同。
 - `detail > 0`（指標產生）→ 使用 `pendingGesture` 派發，不理 click 自身的 target；派發後清空，`pointercancel` 亦清空。
 
-**為何需要**：D1 之後，`pointerdown` 仍會 `commitFocusedField()`。若使用者正在編輯某任務的 `due_date`（dirty、未 blur）就 tap 📌，commit 會觸發 `scheduleRender`（`queueMicrotask`，毫秒內）令列表重排；放開時的 `click` 就會落在新位置的那一行。鎖定目標令「動作永遠施加於你按下的那一行」成為結構保證，而非依賴時序巧合。
+**為何需要**：commit 搬去 click 之後，press→release 之間只有外部 push（realtime echo／resync／時鐘 tick）會 render；鎖定目標令「動作永遠施加於你按下的那一行」成為結構保證，而非依賴時序巧合。殘餘窗口見 `PROJECT.md` D14。
 
 **為何成本低**：`runAction`／`toggleTaskTag`／`toggleExpand` 三個函式只讀 `el.dataset`，而 `dataset` 在節點被 `innerHTML` 換走後仍然可讀 —— 所以可以保存 element reference，不必把 `runAction` 重構成 descriptor 物件。`setToggleBusy` 與 markup 路徑用的是 `querySelector` 取當前節點，不受影響。
 

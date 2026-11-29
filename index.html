@@ -253,6 +253,16 @@
         border-color: var(--accent);
         color: #fff;
       }
+      /* Req3：check 嘅 focus ring 同 .pin:focus-visible 三項完全一致
+       * （spec：兩個控制嘅焦點指示相同）。 */
+      .check:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      /* fix-task-row-gesture-model Req3：淡化一律落內層 .pin-glyph（aria-hidden span），
+       * 唔落 .pin 本體 —— 本體 opacity 恆為 1，focus ring（outline 喺本體）唔會被
+       * group opacity 乘淡，forced-colors 模式下 focus 指示照樣可見；圖示低對比由
+       * glyph 獨立承擔。各 rule 相對次序照舊制不變。 */
       .pin {
         flex: none; /* 唔被壓縮 */
         display: inline-flex;
@@ -267,61 +277,65 @@
         cursor: pointer;
         font-size: 0.9rem; /* 較 task-meta（0.8rem）略大，避免 emoji 過細 */
         line-height: 1;
-        opacity: 0.55; /* 未置頂：低對比 📌（m10：0.35 → 0.55） */
+        opacity: 1; /* 本體永遠不透明：outline 唔會被乘淡 */
+      }
+      /* 未置頂：低對比 📌（m10：0.35 → 0.55）。transition 跟 opacity 一齊住喺 glyph。 */
+      .pin .pin-glyph {
+        opacity: 0.55;
         transition: opacity 0.15s ease;
       }
-      .pin:hover {
+      .pin:hover .pin-glyph {
         opacity: 0.7;
       }
+      /* 已置頂：底色＋邊框 cue（顏色／形狀通道）留喺本體；實色 📌 cue 落 glyph。 */
       .pin.pinned {
-        opacity: 1; /* 已置頂：實色 📌＋底色＋邊框 cue（opacity／顏色／形狀三通道） */
         background: var(--accent-soft);
         border: 1px solid var(--accent);
       }
-      /* m3：未置頂按鈕整體低 opacity 連 focus ring 都淡化 —— keyboard focus 要完整可見。
-       * (0,2,0) 同 .pin.pinned 同 specificity，寫喺後面靠 source order 取勝，
-       * focused 嘅已置頂按鈕先會維持 opacity: 1；
-       * 若同時 hover，.pin.pinned:hover (0,3,0) 會贏 —— 舊值 0.85，現已改為 opacity:1 + brightness(0.92)。 */
+      /* 寫喺 .pin:hover .pin-glyph 後面 —— 同舊制 .pin.pinned 壓 .pin:hover 嘅次序一致。 */
+      .pin.pinned .pin-glyph {
+        opacity: 1;
+      }
+      /* focus ring 永遠完整：outline 喺本體（opacity 恆 1），唔再需要任何 opacity 補救。
+       * 三項同 .check:focus-visible 完全一致（spec：兩個控制嘅焦點指示相同）。 */
       .pin:focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
-        opacity: 1;
       }
-      /* n1：(0,3,0) 壓過 .pin.pinned (0,2,0) 同 .pin:hover (0,2,0) ——
-       * 已置頂 hover opacity 唔動，用 brightness(0.92) 整體加深（唔似 disabled fade）。 */
-      .pin.pinned:hover {
+      /* 已置頂 hover：opacity 維持 1，brightness(0.92) 搬去 glyph —— 只加深 📌 本身，
+       * 底色／邊框維持原色（既定視覺微差，唔係回歸）。 */
+      .pin.pinned:hover .pin-glyph {
         opacity: 1;
         filter: brightness(0.92);
       }
-      /* n3：done 行 pin 淡化。(0,3,0) 壓過 .pin / .pin:hover / .pin:focus-visible /
-       * .pin.pinned（全部 ≤ 0,2,0）—— done 行 focus 由 .task-row.done .pin:focus-visible
-       * 提返 1（opacity 係 group opacity，會連 outline 一齊乘，所以必須提返）。 */
-      .task-row.done .pin {
+      /* done 行 pin 淡化：glyph 0.45。done 組寫喺基本組之後，壓過晒上面嘅基態同 hover。 */
+      .task-row.done .pin-glyph {
         opacity: 0.45;
       }
-      /* (0,4,0) —— done 已置頂基態 0.75。呢個 rule group 嘅最終真相：基態 0.75；
-       * done 未置頂 hover 0.6、focus 1；done 已置頂 hover 0.75、focus 1（見後面各條）。 */
-      .task-row.done .pin.pinned {
+      /* done 已置頂基態 0.75 —— 呢個 rule group 嘅最終真相：基態 0.75；
+       * done 未置頂 hover 0.6、done 已置頂 hover 0.75（見後面各條）。
+       * focus 唔再設 opacity：ring 喺本體永遠完整，圖示照維持低對比（spec 正解）。 */
+      .task-row.done .pin.pinned .pin-glyph {
         opacity: 0.75;
       }
-      /* B：(0,4,0) 壓過 .task-row.done .pin (0,3,0) —— done 未置頂 hover 由 0.45
-       * 提到 0.6，唔再係死 rule。 */
-      .task-row.done .pin:hover {
+      /* done 未置頂 hover：0.45 → 0.6，唔再係死 rule。 */
+      .task-row.done .pin:hover .pin-glyph {
         opacity: 0.6;
       }
-      /* (0,5,0) —— done 已置頂 hover 維持基態 0.75（hover 0.6 係為未置頂行設計）；
-       * focus 由後面同 specificity 規則提返 1。 */
-      .task-row.done .pin.pinned:hover {
+      /* done 已置頂 hover 維持基態 0.75（hover 0.6 係為未置頂行設計）。 */
+      .task-row.done .pin.pinned:hover .pin-glyph {
         opacity: 0.75;
       }
-      /* (0,5,0) —— hover 唔准壓過 focus：done 已置頂行同時 hover + 鍵盤 focus 時 ring 要實色。 */
-      .task-row.done .pin.pinned:focus-visible {
-        opacity: 1;
-      }
-      /* A：(0,4,0) 同 .task-row.done .pin.pinned 打和，寫喺後面取勝 —— done 行
-       * focus 提返 1，實色 ring 對比 ≥ 3:1（group opacity 會連 outline 一齊乘）。 */
-      .task-row.done .pin:focus-visible {
-        opacity: 1;
+      /* Req2：toggle in-flight 嘅不可操作標示。唔用 opacity 淡化 button 本體（會重蹈
+       * group opacity 連 focus outline 一齊乘淡嘅覆轍）：cursor: progress 服務滑鼠，
+       * inset box-shadow 內框服務冇 cursor 概念嘅觸屏。
+       * 放喺 .check／.pin 嘅 cursor: pointer 之後 —— specificity (0,1,1) 高過佢哋
+       * (0,1,0)，busy 時游標先會蓋過 pointer。
+       * forced-colors 模式會丟 box-shadow——該模式下 busy cue 由 AT（`aria-disabled`
+       * 屬性）提供，spec Req2 只要求屬性。 */
+      button[aria-disabled='true'] {
+        cursor: progress;
+        box-shadow: inset 0 0 0 2px var(--line);
       }
       /* 完成項：變灰 + 刪除線（位置排最後由排序邏輯負責） */
       .task-row.done .task-title {

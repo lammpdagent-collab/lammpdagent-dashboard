@@ -5,7 +5,7 @@
 > 它唔記錄功能細節，只記錄「邊份文件係權威」同「幾時要更新」。
 >
 > **呢份文件自己都會錯。** 它係 T3，唔可以推翻 T1／T2——如果你發現它同現實唔一致，**改它**，唔好為遷就它而扭曲現實。
-> 最後核對：**2026-11-28**（每次核對完 §2.2 同 §6 就更新呢個日期；日期太舊 = 呢份文件不可信）
+> 最後核對：**2026-11-29**（每次核對完 §2.2 同 §6 就更新呢個日期；日期太舊 = 呢份文件不可信）
 >
 > **點用（給 Dickson）**：唔需要讀完全文。記三件事就夠——① 邊份文件算數：§2.1；② 每個 Phase 收工：跑 §5；③ 有咩知而未清：§7。
 
@@ -280,16 +280,18 @@ Phase 完成後，**決策內容**唔再改。新決定寫入新 Phase 的記錄
 |---|---|---|---|---|
 | D1 | `openspec/specs/guestbook/spec.md` 孤兒（程式碼、`messages` 表都已冇；`validate --all` 照 pass）。屬「歷史遺留」，唔補 change，見 §4.3 規則 A | 未來 agent 會誤以為功能存在，照 spec 開工 | **即刻** | ✅ 2026-11-27 已刪（`validate --all` → 4/4 pass，冇孤兒） |
 | D2 | `Phase 2 決策記錄.md` §2 已有人加註「全部項目已批准，無待議事項」，但**過度聲明**：冇列 ID、冇批准依據，而 P2-10／U1 實際仍屬「延後」 | 下一個 agent 會以為 7 項都有批准憑證；亦違反規則 B | **即刻** | ✅ 2026-11-27 已修：逐個 ID 列依據，P2-10 標明**延後**、P2-20 標明**放棄**，並說明該句由 Hermes 於 01:07 寫入（當時漏列依據） |
-| D3 | 總覽 §3.6 未提 `is_owner()` RPC（架構級決定） | 未來前端改動可能重新硬編 email | Phase 3 開始前 | 待補 |
-| D4 | 總覽 §7 Phase 2 仍寫「2–3 日」計劃式，冇標記完成 | 低（T5 背景文件） | 下次開總覽時 | 待補一行 |
-| D5 | 冇 `README.md`（public repo；「由零跑起」冇完整答案） | 中——public repo 第一眼係死頁；新人／新機卡住 | 下次公開分享／Phase 3 前 | 待寫 |
+| D3 | ~~總覽 §3.6 未提 `is_owner()` RPC（架構級決定）~~ | — | Phase 3 開始前 | ✅ 2026-11-29 已補（總覽新增 §3.7「`is_owner()` RPC（架構級決定）」） |
+| D4 | ~~總覽 §7 Phase 2 仍寫「2–3 日」計劃式，冇標記完成~~ | — | 下次開總覽時 | ✅ 2026-11-29 已在 Phase 2 標題加完成標記（archive 名稱 + 後續修正 change） |
+| D5 | ~~冇 `README.md`（public repo；「由零跑起」冇完整答案）~~ | — | 下次公開分享／Phase 3 前 | ✅ 已寫（`README.md` 存在，含 repo 三分層與本機啟動）；2026-11-29 更新狀態 |
 | D6 | `AGENTS.md` 兩處：① 有一行重複（`public.messages … 已於 2026-11-26 刪除` 出現兩次）；② **缺少指向 §4.3 的指標**——照 AGENTS.md 行事嘅 agent 永遠唔會知「功能移除要開 change」，規則 A 形同虛設 | ① 噪音，令讀者懷疑其他內容；② D1 會重演 | 下次改 AGENTS.md 時（protected file） | ✅ 2026-11-27 已改：重複行已刪；已加 PROJECT.md 指標（開頭）＋「功能移除（含 drop table）」一節（實測行為表） |
 | D7 | ~~n8n workflow JSON 未版控~~ **已於 2026-11-28 解決**。`n8n/workflows/calendar-sync.json`（45 nodes）已入 git，實測 live（`~/.n8n/database.sqlite` 的 `calSyncWf0000001`）與快照 hash 完全相同（nodes `726fc031e39c855b`、connections `3a9f5c578a8f940a`，以 `npm run docs:check` 為準）。live 只有 1 個 workflow（唔係 7 個）。核對命令見 `SYSTEM.md §7` | — | ✅ 2026-11-28 | 已解決 |
 | D8 | ~~雲端 DB 冇任何備份~~ **已於 2026-11-29 解決**。`scripts/backup.ts`（`npm run backup`）用 PostgREST 分頁抓 5 張表 → `~/Backups/lammpdagent-dashboard/<YYYY-MM-DD>/`（`<table>.json` + `manifest.json` 含行數／bytes／sha256），保留 14 日；n8n `db-backup` workflow 每日 12:00 HKT 觸發（2026-11-29 16:09 經 UI 手動 execute 實跑成功：`execution_entity` id 96、`mode=manual`、`success`、耗時 2.2 秒，5 表行數全對）。實測：events 1,576 行（跨 1,000 分頁）、同日重跑 idempotent。schema 由 `supabase/migrations/` 權威 → migrations + data-only = 可還原。**未做（已決定不做）**：離機副本 —— Dickson 2026-11-29 明確表示唔需要，接受「本機硬碟壞 = 備份一齊冇」的風險；如日後改變主意，加壓縮加密上 OneDrive 即可 | 誤刪／Supabase 故障／project 被 suspend 有得還；本機硬碟故障仍然無解（已接受） | 本機副本：已做 ✅；離機副本：不做（2026-11-29 決定） | ✅ 2026-11-29（本機） |
 | D9 | ~~work calendar credential 仍係 read-write scope~~ **已於 2026-11-27 解決**。改用 `googleOAuth2Api`（scope 欄位可編輯）建新 credential `GCalWorkRO000001`，scope = `https://www.googleapis.com/auth/calendar.readonly`。實測：讀取 7 個日曆成功、寫入（PATCH）回 **HTTP 403 insufficient authentication scopes**。舊 credential `Shzp0fV22UjLVEew` 已標記 DEPRECATED 並清除無效 token | — | ✅ 2026-11-27 | 已解決 |
-| D10 | `.pin`／`.check` 兩個 toggle 撳完之後焦點跌落 `<body>`（`restoreFocus` 只覆蓋 input/textarea/select），鍵盤用家每次要由頂重新 Tab；同一 toggle 連撳兩下，最終 DB 值由兩次 UPDATE 的 commit 次序決定（UI 最終收斂，但可能同最後一次意圖相反）。另：離線時 write timeout 要等約 20 秒才 rollback＋toast；每次 tasks UPDATE 都 debounce 重算全表 tag 使用次數 | 鍵盤／慢網體驗；兩個 toggle 同款，屬既有行為唔係新 regression | 下次改 task row 互動（要一次過修 `.check` 同 `.pin`） | 待處理（2026-11-29 記錄，來源：置頂功能第 2 輪 review m5／m6／n4／n6） |
-| D11 | `.pin`／`.check` 用 `opacity` 表達淡化狀態，而 `opacity` 係 group opacity，會連 `outline`（focus ring）一齊乘；`forced-colors` 模式只覆寫顏色、唔覆寫 opacity，所以最需要 focus ring 的使用者受害最大。現時靠 `.task-row.done .pin:focus-visible { opacity: 1 }` 逐個狀態補救 | 每新增一個淡化狀態就要補一條規則，容易再翻發（置頂功能第 2 輪就係咁樣引入 regression） | 下次 a11y 統一（連 `.check`） | 待處理（2026-11-29 記錄；正解＝把淡化搬去內層 `<span aria-hidden>`，`outline` 留喺 button） |
+| D10 | `.pin`／`.check` 兩個 toggle 的觸控缺陷：**動作原本在 `pointerdown` 執行**，樂觀更新即時重建 DOM，放開時瀏覽器照派 `click`，而舊防重（`suppressedClick` identity 比對）在節點被換走後必然失效 → **一次 tap 執行兩次動作**。2026-11-29 實測重現：一下 tap 置頂**兩個任務**、管理標籤面板閃一下消失、tag chip 亮完即熄、任務行展開即收起；列表捲動時亦誤觸展開。原記錄「UI 最終收斂，但可能同最後一次意圖相反」**與實測不符**（不是同一任務兩次寫入，而是兩個不同任務）。另：離線時 write timeout 要等約 20 秒才 rollback＋toast；每次 tasks UPDATE 都 debounce 重算全表 tag 使用次數 | 手機上大部分操作都要 tap 兩次；資料可能被錯誤切換 | 已於 `fix-task-row-gesture-model` 處理 | ✅ 2026-11-29 已修（動作搬去 `click`、按下鎖定目標、in-flight guard）。**刻意保留**：「20 秒 write timeout」（改數值屬獨立權衡）、「tag usage 重算」（已有 500ms debounce、單人資料量可忽略）。**未修**：撳完焦點跌落 `body`（Dickson 只用滑鼠／觸控，明確唔做焦點保全） |
+| D11 | `.pin`／`.check` 用 `opacity` 表達淡化狀態，而 `opacity` 係 group opacity，會連 `outline`（focus ring）一齊乘；`forced-colors` 模式只覆寫顏色、唔覆寫 opacity，所以最需要 focus ring 的使用者受害最大。現時靠 `.task-row.done .pin:focus-visible { opacity: 1 }` 逐個狀態補救 | 每新增一個淡化狀態就要補一條規則，容易再翻發（置頂功能第 2 輪就係咁樣引入 regression） | 已於 `fix-task-row-gesture-model` 處理 | ✅ 2026-11-29 已修：淡化全部搬去內層 `<span class="pin-glyph" aria-hidden>`，`.pin` 本體 `opacity: 1`（`outline` 永不參與乘法）；3 條逐狀態補救規則已刪；`.check` 補上與 `.pin` 一致的 2px `--accent` focus 指示；`tests/markup.test.ts` 加形狀守衛（`opacity`／`filter` 不得落在 `.pin` 級選擇器，且不得在 `.pin-glyph` 以外宣告降對比） |
 | D12 | `scripts/backup.ts` 的 `main()` 把 fs／fetch／log 綁死，冇 deps 注入，所以「失敗 ⇒ exit 1／唔寫 manifest／唔 prune」呢條鐵律**冇測試守**（只係 prose + 人手驗）；分頁同 M1 已另有測試，剩低風險係「日後有人調換步驟次序」（例如先 prune 再抓表）而測試全綠 | 備份工具唯一價值係「可信」，鐵律失守係靜默事故 | 下次改 backup script 或加第二個排程（n8n 以外）時 | 待處理（2026-11-29 記錄；正解＝抽 `runBackup(deps)`，`main()` 只做 wiring。來源：備份工具第 1 輪 review M3） |
+| D13 | 任務展開區「＋ 新增」tag 輸入框打咗一半，tap **另一行行身** 會令 `toggleExpand` 收起輸入框 → 未提交 tag 名靜默丟失（無 toast）。屬既有行為（非本輪 regression），但註解曾誤寫成「唔會靜默消失」 | 使用者以為 tag 已加入 | 下次改 tag 輸入框／展開邏輯時 | 待處理（2026-11-29 記錄，來源：`fix-task-row-gesture-model` review R2 m2；正解＝收起先清 `tagInputTaskId`，切行時保留草稿） |
+| D14 | press→release 之間若有**外部 render**（realtime echo／resync／時鐘 tick）令焦點欄位所在行消失，`commitFocusedField()`（已搬去 click）會因 `activeElement` 變 `body` 而 return → dirty 值未寫入。窗口數十–數百 ms，且要該次 render 令欄位消失 | 極窄；未提交的編輯可能遺失 | 下次改 commit 時序時（要重新評估「按下即 commit」的得失） | 待處理（2026-11-29 記錄，來源：`fix-task-row-gesture-model` review R2 m3；已接受不作修，因為封死成本高於收益） |
 
 修完後在「狀態」欄打 ✅ 並保留行（作為歷史）。「永久接受」都可以，但要寫明理由，唔好留空白。
 

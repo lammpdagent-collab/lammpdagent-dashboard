@@ -16,9 +16,11 @@
  * 打字中嘅焦點。草稿只保留「真係 dirty」值（M2）：capture 時對照 store state
  * 欄位值，state 變過（rollback／遠端更新）就唔再覆蓋，唔會將失敗值寫返上 DOM。
  *
- * 互動模型：pointerdown 統一處理任務行／動作按鈕／tag chip——preventDefault 防搶焦點、
- * 先落實焦點欄位再行動，避免「focusout → commit → render → click 目標被換走」令點擊
- * 失效；click 只做鍵盤啟用（Enter/Space）後備，同一元素經 pointerdown 處理過就 suppress。
+ * 互動模型：pointerdown 解析手勢目標即刻鎖定入 pendingGesture（三個全 null 嘅真空白照存
+ * 但唔 commit）；動作同 commit 一律留待 click。動作一律喺 click 派發——detail===0（鍵盤
+ * Enter/Space）由 event target 現場解析；detail>0（指標 tap）用按下時鎖定嘅目標，
+ * mid-press render 換走節點都唔會漂移（動作 handler 只讀 dataset，detach 後仍讀得到）；
+ * pointercancel 清空鎖定。
  */
 import type { AuthChangeEvent, Session, SupabaseClient } from '@supabase/supabase-js'
 import {
@@ -61,6 +63,7 @@ import {
   formatRange,
   hkTodayDateString,
 } from './lib/time'
+import { createToggleGuard, toggleKey, type ToggleAction } from './lib/toggleGuard'
 import type {
   CycleDayRow,
   EventRow,
@@ -129,8 +132,8 @@ let tagInputTaskId: string | null = null
 /** render 後要把焦點交俾新開嘅 tag 輸入框（一次性）。 */
 let focusTagInputOnce = false
 let toastTimer: ReturnType<typeof setTimeout> | undefined
-/** pointerdown 已處理嘅元素；其後同元素嘅 click（滑鼠路徑）suppress，鍵盤路徑唔受影響。 */
-let suppressedClick: Element | null = null
+/** 當次 pointer 手勢嘅目標（按下時鎖定）；click 時優先用佢，避免 mid-press render 令目標漂移。 */
+let pendingGesture: { actionEl: HTMLElement | null; tagEl: HTMLElement | null; rowEl: HTMLElement | null } | null = null
 /** 啱啱成功清空嘅輸入框 id——下一個 render 唔好還原草稿。 */
 const skipDraftRestore = new Set<string>()
 
@@ -139,6 +142,11 @@ let signingOut = false
 // M4：新增任務／目錄 tag in-flight guard（防按住 Enter／double-click 重複提交）。
 let addingTask = false
 let addingCatalogTag = false
+// Req2：toggle in-flight guard —— 同一任務同一控制（完成／置頂）寫入未完成前
+// 擋第二次操作。module 持有一個 instance；taskRowMarkup（markup 路徑，經
+// toggleBusyAttrs 查詢）同 toggleDone／togglePin（呼叫路徑，用 begin/end 包寫入）
+// 共用，key 由 toggleKey 產生、兩邊字面一致。
+const toggleGuard = createToggleGuard()
 // m6：in-flight 寫入計數；>0 時 resync 延後，歸零先做。
 let pendingWrites = 0
 let resyncDeferred = false
@@ -823,6 +831,15 @@ function readyMarkup(state: AppState): string {
     </main>`
 }
 
+/** toggle in-flight 時 markup 路徑嘅不可操作標示：busy 就輸出 aria-disabled
+ *  （同即時路徑喺現有 DOM 打屬性嘅產出字面一致，任何一次 render 後狀態都自洽）；
+ *  未 busy 回空字串。回傳值帶前導空格，template 內插後屬性之間必定有空格。
+ *  taskId 用 store 嘅 raw task id —— 同 toggleDone／togglePin 收嘅 dataset 值一致，
+ *  兩邊 toggleKey 先對得上。 */
+function toggleBusyAttrs(taskId: string, action: ToggleAction): string {
+  return toggleGuard.isBusy(toggleKey(taskId, action)) ? ' aria-disabled="true"' : ''
+}
+
 function taskRowMarkup(task: TaskRow, state: AppState, expandedId: string | null): string {
   const done = task.status === 'done'
   const expanded = expandedId === task.id
@@ -830,14 +847,14 @@ function taskRowMarkup(task: TaskRow, state: AppState, expandedId: string | null
   return `
     <li class="task-row${done ? ' done' : ''}${expanded ? ' expanded' : ''}" data-task-id="${id}">
       <div class="task-main">
-        <button type="button" class="check" data-action="toggle-done" data-task-id="${id}" aria-pressed="${done}" aria-label="${done ? '取消完成' : '標記完成'}">${done ? '✓' : ''}</button>
+        <button type="button" class="check"${toggleBusyAttrs(task.id, 'toggle-done')} data-action="toggle-done" data-task-id="${id}" aria-pressed="${done}" aria-label="${done ? '取消完成' : '標記完成'}">${done ? '✓' : ''}</button>
         <span class="task-title">${esc(task.title)}</span>
         <span class="task-meta">
           ${task.status === 'park' ? '<span class="badge park">暫緩</span>' : ''}
           ${task.due_date === null ? '' : `<span>${esc(formatDdMm(task.due_date))}</span>`}
           <span class="prio-${esc(task.priority)}">${esc(PRIORITY_ZH[task.priority] ?? task.priority)}</span>
         </span>
-        <button type="button" class="pin${task.pinned ? ' pinned' : ''}" data-action="toggle-pin" data-task-id="${id}" aria-pressed="${task.pinned}" aria-label="置頂" title="${task.pinned ? '取消置頂' : '置頂'}">📌</button>
+        <button type="button" class="pin${task.pinned ? ' pinned' : ''}" data-action="toggle-pin" data-task-id="${id}" aria-pressed="${task.pinned}" aria-label="置頂" title="${task.pinned ? '取消置頂' : '置頂'}"${toggleBusyAttrs(task.id, 'toggle-pin')}><span class="pin-glyph" aria-hidden="true">📌</span></button>
       </div>
       ${expanded ? taskDetailMarkup(task, state) : ''}
     </li>`
@@ -957,6 +974,11 @@ function eventRowMarkup(row: EventRow, now: number): string {
 function wireDelegation(): void {
   app.addEventListener('pointerdown', onPointerDown)
   app.addEventListener('click', onClick)
+  // pointercancel（觸屏被系統介入：捲動開始／文字選取等）：清空手勢鎖定——呢條路徑
+  // 冇 click 跟尾，唔清嘅話 stale 目標會留到下一次 tap 先被覆寫（賦 null 冪等）。
+  app.addEventListener('pointercancel', () => {
+    pendingGesture = null
+  })
   app.addEventListener('focusout', onFocusOut)
   app.addEventListener('focusin', onFocusIn)
   app.addEventListener('compositionstart', onCompositionStart)
@@ -985,7 +1007,7 @@ function onCompositionEnd(event: CompositionEvent): void {
   flushCompositionRender()
 }
 
-/** m8：compositionend／blur／pointerdown／keydown（N3）時 flush 期間累積嘅 render（composing 已 false → 正常排程）。 */
+/** m8：compositionend／blur／keydown（N3）時 flush 期間累積嘅 render（composing 已 false → 正常排程）。 */
 function flushCompositionRender(): void {
   if (!compositionRenderPending) return
   compositionRenderPending = false
@@ -1004,50 +1026,103 @@ function onFocusIn(event: FocusEvent): void {
 }
 
 /**
- * pointerdown（fire 喺任何焦點轉移之前）統一處理任務行／動作按鈕／tag chip：
- * 1. 先落實焦點中欄位（值仍在 DOM，唔會食走）
- * 2. preventDefault 防搶焦點 → 唔會中途 focusout/render → 唔會令 click 打中舊節點
- * 3. 即刻行動（suppress 之後同元素嘅 click）
+ * 解析一次 pointer 手勢嘅目標——優先次序動作按鈕 > tag chip > 任務行（單一動作，
+ * 唔會雙派發）；`.task-detail` 內唔算行身。三個都可以係 null（真空白）。
+ * onPointerDown 同 onClick 鍵盤分支共用。
  */
-function onPointerDown(event: PointerEvent): void {
-  if (event.button !== 0) return // 右鍵／中鍵唔觸發
-  const target = event.target
-  if (!(target instanceof Element)) return
+function resolveGestureTarget(target: Element): {
+  actionEl: HTMLElement | null
+  tagEl: HTMLElement | null
+  rowEl: HTMLElement | null
+} {
   const actionEl = target.closest<HTMLElement>('[data-action]')
   const tagEl = actionEl === null ? target.closest<HTMLElement>('[data-tag]') : null
   const rowEl =
     actionEl === null && tagEl === null && target.closest('.task-detail') === null
       ? target.closest<HTMLElement>('.task-row')
       : null
-  if (actionEl === null && tagEl === null && rowEl === null) return
-  // N3：某啲 IME 路徑只 blur／唔出 compositionend（Safari 次序、切換 IME）——
-  // pointerdown 視為組字已結束，先清 flag 再 flush，唔好令 composing 卡 true
-  // 令 scheduleRender 之後永久 defer（畫面凍結）。
-  composing = false
-  flushCompositionRender()
-  commitFocusedField()
-  event.preventDefault()
-  suppressedClick = actionEl ?? tagEl
-  if (actionEl !== null) void runAction(actionEl)
-  else if (tagEl !== null) void toggleTaskTag(tagEl)
-  else if (rowEl !== null) toggleExpand(rowEl)
+  return { actionEl, tagEl, rowEl }
 }
 
-/** click 只服務鍵盤啟用（Enter/Space on button）；滑鼠路徑經 pointerdown 已處理。 */
-function onClick(event: MouseEvent): void {
+/**
+ * pointerdown 只做鎖定，唔做動作、唔 commit、唔 render：
+ * 1. 解析手勢目標即刻鎖定入 pendingGesture——包括三個全 null 嘅真空白（照存、唔
+ *    commit）。動作一律留待 click 派發。
+ * 2. gate 內（鎖到非空白目標先）preventDefault：擋 mousedown 嘅焦點轉移——撳按鈕／
+ *    tag chip／同一行行身都唔會 blur #new-tag-input，打咗一半嘅 tag 名保住；tap
+ *    另一行行身屬例外（toggleExpand 會收起輸入框，未提交 tag 名會靜默丟棄，行為
+ *    同 change 前一致，本 change 唔處理）。順道擋按住拖動嘅文字選取。唔做焦點保全
+ *    （R1 已砍），preventDefault 只用嚟「唔換焦點」。三 null 早退喺佢之前：空白
+ *    press、欄位內 press 照樣正常轉焦點。
+ * 3. gate 內清組字狀態，唔 flush、唔排任何 render：N3 某啲 IME 路徑只 blur／唔出
+ *    compositionend（Safari 次序、切換 IME）——pointerdown 視為組字已結束，清
+ *    composing 之後下一次任何 setState → scheduleRender 唔會被 composing 擋住
+ *    （畫面唔會永久凍結）；compositionRenderPending 由下一次 flush（compositionend／
+ *    blur／keydown）消化；flag 殘留 true 無害（`render()` 唔讀佢，`scheduleRender`
+ *    只睇 `composing`）。v4 刪走咗 v3 嘅 flush＋queueMicrotask fallback：
+ *    flush 會喺按住期間排 render（IME 組字殘留路徑）、fallback 會喺按住期間派發
+ *    動作——兩者都字面違反 Req1「按住任何控制期間，畫面 SHALL NOT 改變」（review
+ *    R2 MAJOR-1）。
+ * commit 搬咗去 onClick 兩個分支（派發之前）：按住期間零 render——唔重排、唔展開、
+ * 唔閂輸入框。pointercancel 清空鎖定（wireDelegation 同一組註冊）。
+ */
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return // 右鍵／中鍵唔觸發（亦唔覆寫鎖定）
   const target = event.target
   if (!(target instanceof Element)) return
-  const actionEl = target.closest<HTMLElement>('[data-action]')
-  const el = actionEl ?? target.closest<HTMLElement>('[data-tag]')
-  if (el === null) return
-  if (el === suppressedClick) {
-    suppressedClick = null
+  const gesture = resolveGestureTarget(target)
+  // 三 null gate 早退喺覆寫之後——空白 press 照鎖定，只係唔 preventDefault、唔 commit。
+  pendingGesture = gesture
+  if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
+  // 擋 mousedown 轉焦點（保住 tag 輸入框草稿）＋擋按住拖動選字；
+  // pointerdown preventDefault 唔會抑制跟尾 click。
+  event.preventDefault()
+  // N3：某啲 IME 路徑只 blur／唔出 compositionend（Safari 次序、切換 IME）——
+  // pointerdown 視為組字已結束，清 flag 就夠：之後任何 setState → scheduleRender
+  // 唔會被 composing 擋住，render 照出；compositionRenderPending 由下一次 flush
+  // （compositionend／blur／keydown）消化；flag 殘留 true 無害（`render()` 唔讀佢，
+  // `scheduleRender` 只睇 `composing`）。唔 flush：按住期間唔排任何 render（R2 MAJOR-1 修法）。
+  composing = false
+}
+
+/**
+ * click 係動作唯一入口（v4 起 pointerdown 唔再有 fallback／flush，見 onPointerDown）：
+ * detail===0（鍵盤 Enter/Space，或 detail===0 嘅合成 click）由 event target 現場
+ * 解析，唔讀 pendingGesture；detail>0（指標 tap）用按下時鎖定嘅 pendingGesture——
+ * 唔理 click 自家 target，用完即清。鎖定嘅 snapshot＋清空搬到函式頂（任何 early
+ * return 之前）：非 primary／非 Element 出口都唔會留 stale 引用（NIT 2）。兩個
+ * 分支都喺派發之前先 commitFocusedField()：dirty 值到 click 先落實，pointerdown
+ * 期間零 render。
+ */
+function onClick(event: MouseEvent): void {
+  // 對稱：非 primary／非 Element 出口唔留 stale 引用（NIT 2）——detail>0 嘅鎖定
+  // snapshot 完即刻清，之後任何出口都唔會留舊引用；detail===0（鍵盤）唔讀唔清。
+  // 淨加清空行、唔搬 snapshot 嘅話，下面 detail>0 分支會攞到 null、所有 tap 失效
+  // （見 plan Conflicts #2）。
+  const gesture = event.detail > 0 ? pendingGesture : null
+  if (event.detail > 0) pendingGesture = null
+  if (event.button !== 0) return // 右／中鍵冇 click（auxclick/contextmenu）；鍵盤 click button===0 照過
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (event.detail === 0) {
+    // 鍵盤啟動（Enter/Space）：先落實焦點欄位，再由 target 現場解析派發。
+    commitFocusedField()
+    const { actionEl, tagEl, rowEl } = resolveGestureTarget(target)
+    if (actionEl !== null) void runAction(actionEl)
+    else if (tagEl !== null) void toggleTaskTag(tagEl)
+    else if (rowEl !== null) toggleExpand(rowEl) // 行唔 focusable，鍵盤理論上到唔到；對稱保留
     return
   }
-  suppressedClick = null
+  // 指標 tap：用 pointerdown 鎖定嘅目標（頂部已 snapshot），唔理 click 自家 target。
+  if (gesture === null) return // 防禦：不變式話 detail>0 前必有 primary pointerdown 覆寫
+  if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
+  // gate 過咗（非空白手勢）先 commit：dirty 值喺 DOM 到 click 仍然喺度，而家落實。
+  // commit 觸發嘅 render 動唔到派發——下面用嘅係鎖定 element reference，dataset
+  // 喺節點被 innerHTML 換走後仍讀得到。
   commitFocusedField()
-  if (actionEl !== null) void runAction(actionEl)
-  else void toggleTaskTag(el)
+  if (gesture.actionEl !== null) void runAction(gesture.actionEl)
+  else if (gesture.tagEl !== null) void toggleTaskTag(gesture.tagEl)
+  else if (gesture.rowEl !== null) toggleExpand(gesture.rowEl)
 }
 
 function onFocusOut(event: FocusEvent): void {
@@ -1182,25 +1257,45 @@ async function runAction(el: HTMLElement): Promise<void> {
 async function toggleDone(taskId: string): Promise<void> {
   const task = store.getState().tasks.find((t) => t.id === taskId)
   if (task === undefined) return
-  // DB CHECK 保證 status ∈ {todo,done,park}；gen types 出 string，喺度收窄
-  const nextStatus = toggleStatus(task.status as TaskStatus)
-  // NIT5：本地樂觀補 completed_at（剔完成 → 本地 now；取消 → null），令 done 群
-  // 排序同「今日完成」可見性即刻啱。DB 一直只送 status——completed_at 由
-  // Phase 1 trigger 獨佔、client 冇 grant（見 api.ts）；realtime echo 會用
-  // trigger 算出嘅正確值覆寫返。
-  const patch: OptimisticTaskPatch =
-    nextStatus === 'done'
-      ? { status: nextStatus, completed_at: new Date().toISOString() }
-      : { status: nextStatus, completed_at: null }
-  await runOptimistic(taskId, patch, { status: nextStatus })
+  const key = toggleKey(taskId, 'toggle-done')
+  // Req2：同一任務同一控制 in-flight——靜靜 return，唔寫入、唔 toast、唔改狀態；
+  // begin===true 嗰次先擁有 end 權，try/finally 保證 end 只行一次。
+  if (!toggleGuard.begin(key)) return
+  try {
+    setToggleBusy(taskId, 'toggle-done', true)
+    // DB CHECK 保證 status ∈ {todo,done,park}；gen types 出 string，喺度收窄
+    const nextStatus = toggleStatus(task.status as TaskStatus)
+    // NIT5：本地樂觀補 completed_at（剔完成 → 本地 now；取消 → null），令 done 群
+    // 排序同「今日完成」可見性即刻啱。DB 一直只送 status——completed_at 由
+    // Phase 1 trigger 獨佔、client 冇 grant（見 api.ts）；realtime echo 會用
+    // trigger 算出嘅正確值覆寫返。
+    const patch: OptimisticTaskPatch =
+      nextStatus === 'done'
+        ? { status: nextStatus, completed_at: new Date().toISOString() }
+        : { status: nextStatus, completed_at: null }
+    await runOptimistic(taskId, patch, { status: nextStatus })
+  } finally {
+    toggleGuard.end(key)
+    setToggleBusy(taskId, 'toggle-done', false)
+  }
 }
 
 /** 置頂切換：只改 pinned（api 白名單已含），唔掂 status/priority/due_date/category/tags/notes；
  *  樂觀更新 + 失敗還原 + toast 全部由 runOptimistic 統一（§4.4），唔另寫一套。 */
 async function togglePin(taskId: string): Promise<void> {
+  // task snapshot 喺 begin 前攞——pinPatch 計嘅係 pre-toggle 值，語義不變。
   const task = store.getState().tasks.find((t) => t.id === taskId)
   if (task === undefined) return
-  await runOptimistic(taskId, pinPatch(task))
+  const key = toggleKey(taskId, 'toggle-pin')
+  // Req2：同一任務同一控制 in-flight——靜靜 return，唔寫入、唔 toast、唔改狀態。
+  if (!toggleGuard.begin(key)) return
+  try {
+    setToggleBusy(taskId, 'toggle-pin', true)
+    await runOptimistic(taskId, pinPatch(task))
+  } finally {
+    toggleGuard.end(key)
+    setToggleBusy(taskId, 'toggle-pin', false)
+  }
 }
 
 async function toggleTaskTag(el: HTMLElement): Promise<void> {
@@ -1245,7 +1340,28 @@ async function runOptimistic(
   return success
 }
 
-/** 讀焦點中嘅 [data-field] 元素並落實 dirty commit（pointerdown/click 行動前調用）。 */
+/**
+ * Req2：toggle in-flight 嘅即時路徑——喺當前 DOM 嘅 check/pin 按鈕打／除 aria-disabled
+ * （markup 路徑由 taskRowMarkup 嘅 toggleBusyAttrs 輸出同一字面，任何一次
+ * render 後狀態都自洽）。用 app.querySelector 攞當前節點（同 setActionBusy 一致），
+ * 唔受 pendingGesture 鎖定影響；render 換走舊節點或 markup 已因 end() 出咗乾淨
+ * 按鈕時 selector 落空 → 靜靜 no-op。唔用 disabled（要保留鍵盤 focus 同
+ * aria-pressed 語義）；亦唔用 setActionBusy（嗰個設 .disabled，只服務 add-task
+ * 一類單一按鈕）。
+ */
+function setToggleBusy(taskId: string, action: ToggleAction, busy: boolean): void {
+  const btn = app.querySelector<HTMLButtonElement>(
+    `button[data-action="${action}"][data-task-id="${CSS.escape(taskId)}"]`, // NIT1：CSS.escape 做 selector escape，唔係 esc()（HTML entity）——同 captureFocus 一致
+  )
+  if (btn === null) return
+  if (busy) {
+    btn.setAttribute('aria-disabled', 'true')
+  } else {
+    btn.removeAttribute('aria-disabled')
+  }
+}
+
+/** 讀焦點中嘅 [data-field] 元素並落實 dirty commit（click 兩個分支派發前調用；pointerdown 唔再 commit）。 */
 function commitFocusedField(): void {
   const el = document.activeElement
   if (
