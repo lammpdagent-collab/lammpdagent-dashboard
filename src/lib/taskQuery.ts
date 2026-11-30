@@ -102,6 +102,13 @@ export function pinPatch(task: Pick<TaskRow, 'pinned'>): Pick<TaskRow, 'pinned'>
 }
 
 /**
+ * 暫緩切換 patch：只含 status 一個 key。`done` 唔應傳入（UI 層唔輸出按鈕）。
+ */
+export function parkPatch(task: Pick<TaskRow, 'status'>): Pick<TaskRow, 'status'> {
+  return { status: task.status === 'park' ? 'todo' : 'park' }
+}
+
+/**
  * R1-5：tag 使用次數 = 全部 `deleted_at` 為 NULL 任務嘅 tags 欄逐項計數
  * （含已 done 嘅舊任務）。輸入一般係 api.fetchTaskTagRows 嘅結果
  * （只揀 tags + deleted_at 兩欄；deleted_at 恒為 null —— 查詢已過濾）。

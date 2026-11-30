@@ -49,7 +49,7 @@
 
 - **WHEN** 使用者打開一個 `status='todo'` 的任務，撳一下「暫緩」
 - **THEN** 該任務 `status` 寫入 `park`
-- **AND** 任務行顯示「暫緩」badge，並按排序規則排到所有 `todo` 任務之後
+- **AND** 任務行顯示「暫緩」badge，並按 `pinned → park → priority → due_date → created_at` 重新定位（`park` 排喺所有**非 pinned** 的 `todo` 之前）
 - **AND** 按鈕的 `aria-pressed` 變為 `true`
 
 #### Scenario: 取消暫緩

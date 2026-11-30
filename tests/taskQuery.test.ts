@@ -3,6 +3,7 @@ import {
   compareTasks,
   isVisibleTask,
   nextPinned,
+  parkPatch,
   pinPatch,
   sortTasks,
   tagUsageCounts,
@@ -180,6 +181,21 @@ describe('pinPatch（置頂 patch）', () => {
 
   it('patch 只含 pinned 一個 key（送 DB 嘅 patch 只改 pinned 一欄）', () => {
     expect(Object.keys(pinPatch({ pinned: false }))).toEqual(['pinned'])
+  })
+})
+
+describe('parkPatch（暫緩切換 patch）', () => {
+  it('todo → {status: park}', () => {
+    expect(parkPatch({ status: 'todo' })).toEqual({ status: 'park' })
+  })
+
+  it('park → {status: todo}', () => {
+    expect(parkPatch({ status: 'park' })).toEqual({ status: 'todo' })
+  })
+
+  it('patch 只含 status 一個 key（兩向都係，防日後多加欄位）', () => {
+    expect(Object.keys(parkPatch({ status: 'todo' }))).toEqual(['status'])
+    expect(Object.keys(parkPatch({ status: 'park' }))).toEqual(['status'])
   })
 })
 

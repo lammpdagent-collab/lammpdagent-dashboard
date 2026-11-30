@@ -62,7 +62,7 @@ import {
   saveDraft,
   taskDraftKey,
 } from './lib/tagDraft'
-import { isVisibleTask, pinPatch, sortTasks, tagUsageCounts, toggleStatus } from './lib/taskQuery'
+import { isVisibleTask, parkPatch, pinPatch, sortTasks, tagUsageCounts, toggleStatus } from './lib/taskQuery'
 import {
   addDays,
   formatDdMm,
@@ -543,11 +543,21 @@ async function withPendingWrite<T>(write: () => Promise<T>): Promise<T> {
 
 let renderQueued = false
 
+// 手勢期間暫停重繪：pointerdown 起設 suppressRenderUntilClick，任何 setState 引發嘅
+// render 只記帳入 renderDeferred，click finally／pointercancel 先清 flag 並補一次。
+let suppressRenderUntilClick = false
+let renderDeferred = false
+
 /** 同 tick 多次 setState 合併做一次 render；IME 組字期間 defer（m8）。 */
 function scheduleRender(): void {
   if (composing) {
     // m8：組字中重繪會斷字／走候選窗——pending flag，compositionend／blur 先 flush
     compositionRenderPending = true
+    return
+  }
+  if (suppressRenderUntilClick) {
+    // 手勢期間唔重繪（mid-press render 會換走節點）——記帳，click／pointercancel 後補一次
+    renderDeferred = true
     return
   }
   if (renderQueued) return
@@ -556,6 +566,23 @@ function scheduleRender(): void {
     renderQueued = false
     render()
   })
+}
+
+/** 清 suppress 並按需補一次 render（click finally／pointercancel／保險共用）。
+ *  N5 同理：開住 native picker 時唔好全量重繪（會閂 popup）——留住 renderDeferred，
+ *  等 onFocusOut／change 收尾後的下一次 scheduleRender 自然沖走。 */
+function releaseGestureRender(): void {
+  suppressRenderUntilClick = false
+  if (!renderDeferred) return
+  const active = document.activeElement
+  if (
+    active instanceof HTMLSelectElement ||
+    (active instanceof HTMLInputElement && active.type === 'date')
+  ) {
+    return
+  }
+  renderDeferred = false
+  scheduleRender()
 }
 
 function render(): void {
@@ -583,6 +610,7 @@ function render(): void {
   restoreFocus(focus)
   focusNewTagInputIfNeeded()
   autosizeAllNotes()
+  renderDeferred = false
 }
 
 // --- 焦點保全 ---------------------------------------------------------------
@@ -930,6 +958,7 @@ function taskDetailMarkup(task: TaskRow, state: AppState): string {
         }
       </div>
       <div class="detail-actions">
+        ${task.status !== 'done' ? `<button type="button" class="btn park-toggle" data-action="toggle-park" data-task-id="${id}" aria-label="暫緩" aria-pressed="${task.status === 'park'}"${toggleBusyAttrs(task.id, 'toggle-park')}>${task.status === 'park' ? '取消暫緩' : '暫緩'}</button>` : ''}
         <button type="button" class="btn danger-ghost" data-action="delete-task" data-task-id="${id}">刪除任務</button>
       </div>
     </div>`
@@ -1009,8 +1038,33 @@ function wireDelegation(): void {
   app.addEventListener('click', onClick)
   // pointercancel（觸屏被系統介入：捲動開始／文字選取等）：清空手勢鎖定——呢條路徑
   // 冇 click 跟尾，唔清嘅話 stale 目標會留到下一次 tap 先被覆寫（賦 null 冪等）。
-  app.addEventListener('pointercancel', () => {
+  app.addEventListener('pointercancel', (event) => {
+    if (!event.isPrimary) return
     pendingGesture = null
+    releaseGestureRender()
+  })
+  // 拖出視窗／喺 fixed 覆蓋層（#toast）放開時 app 收唔到事件——window capture 補底。
+  window.addEventListener(
+    'pointerup',
+    (event) => {
+      if (!event.isPrimary) return
+      // 保險：若 click 唔會嚟（例如拖出窗口），下一個 macrotask 釋放。
+      // click 已在 pointerup 後同步派發，finally 會先清；此處為 idempotent no-op。
+      setTimeout(releaseGestureRender, 0)
+    },
+    true,
+  )
+  window.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (!event.isPrimary) return
+      releaseGestureRender()
+    },
+    true,
+  )
+  window.addEventListener('blur', () => releaseGestureRender())
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') releaseGestureRender()
   })
   app.addEventListener('focusout', onFocusOut)
   app.addEventListener('focusin', onFocusIn)
@@ -1080,37 +1134,38 @@ function resolveGestureTarget(target: Element): {
 /**
  * pointerdown 只做鎖定，唔做動作、唔 commit、唔 render：
  * 1. 解析手勢目標即刻鎖定入 pendingGesture——包括三個全 null 嘅真空白（照存、唔
- *    commit）。動作一律留待 click 派發。
- * 2. gate 內（鎖到非空白目標先）preventDefault：擋 mousedown 嘅焦點轉移——撳按鈕／
- *    tag chip／同一行行身都唔會 blur #new-tag-input，打咗一半嘅 tag 名保住；tap
- *    另一行行身會收起輸入框，但草稿已由 onInput 即時存入 tagDrafts——重開同一
- *    輸入框時以 value 屬性預填（preserve-tag-draft-and-backup-rule）。順道擋按住
- *    拖動嘅文字選取。唔做焦點保全
- *    （R1 已砍），preventDefault 只用嚟「唔換焦點」。三 null 早退喺佢之前：空白
- *    press、欄位內 press 照樣正常轉焦點。
- * 3. gate 內清組字狀態，唔 flush、唔排任何 render：N3 某啲 IME 路徑只 blur／唔出
- *    compositionend（Safari 次序、切換 IME）——pointerdown 視為組字已結束，清
- *    composing 之後下一次任何 setState → scheduleRender 唔會被 composing 擋住
- *    （畫面唔會永久凍結）；compositionRenderPending 由下一次 flush（compositionend／
- *    blur／keydown）消化；flag 殘留 true 無害（`render()` 唔讀佢，`scheduleRender`
- *    只睇 `composing`）。v4 刪走咗 v3 嘅 flush＋queueMicrotask fallback：
- *    flush 會喺按住期間排 render（IME 組字殘留路徑）、fallback 會喺按住期間派發
- *    動作——兩者都字面違反 Req1「按住任何控制期間，畫面 SHALL NOT 改變」（review
- *    R2 MAJOR-1）。
+ *    commit）。動作一律留待 click 派發。只認 primary pointer：多點觸控嘅第二指
+ *    唔覆寫手勢鎖定。
+ * 2. 不呼叫 preventDefault；焦點照常轉移；DOM 由 suppressRenderUntilClick 保護；
+ *    拖動選字由 `.task-main { user-select: none }` 承擔。suppress 喺三 null gate
+ *    之前設置——`.task-detail` 內嘅 input／date／select／textarea 唔會令
+ *    resolveGestureTarget 出 action／tag／row（全部 null），任何 primary press 都
+ *    要保護 DOM：唔係嘅話 focusout 引起嘅重繪會喺 mousedown 同 click 之間換走
+ *    節點，click 就落空。三 null 早退喺 suppress 之後：空白 press 照鎖定、照保護。
+ * 3. gate 內（非空白手勢先）清組字狀態，唔 flush、唔排任何 render：N3 某啲 IME
+ *    路徑只 blur／唔出 compositionend（Safari 次序、切換 IME）——pointerdown 視為
+ *    組字已結束，清 composing 之後下一次任何 setState → scheduleRender 唔會被
+ *    composing 擋住（畫面唔會永久凍結）；compositionRenderPending 由下一次 flush
+ *    （compositionend／blur／keydown）消化；flag 殘留 true 無害（`render()` 唔讀
+ *    佢，`scheduleRender` 只睇 `composing`）。v4 刪走咗 v3 嘅 flush＋queueMicrotask
+ *    fallback：flush 會喺按住期間排 render（IME 組字殘留路徑）、fallback 會喺按住
+ *    期間派發動作——兩者都字面違反 Req1「按住任何控制期間，畫面 SHALL NOT 改變」
+ *    （review R2 MAJOR-1）。
  * commit 搬咗去 onClick 兩個分支（派發之前）：按住期間零 render——唔重排、唔展開、
  * 唔閂輸入框。pointercancel 清空鎖定（wireDelegation 同一組註冊）。
  */
 function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return // 右鍵／中鍵唔觸發（亦唔覆寫鎖定）
+  if (!event.isPrimary) return // 多點觸控：只認第一指，避免覆寫手勢鎖定
   const target = event.target
   if (!(target instanceof Element)) return
   const gesture = resolveGestureTarget(target)
-  // 三 null gate 早退喺覆寫之後——空白 press 照鎖定，只係唔 preventDefault、唔 commit。
+  // suppress 喺 gate 之前：任何 primary press 都保護 DOM——`.task-detail` 內嘅
+  // input／date／select／textarea 全 null，gate 後先設會跳過保護（JSDoc 第 2 點）；
+  // 草稿由 tagDrafts 承擔。
   pendingGesture = gesture
+  suppressRenderUntilClick = true
   if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
-  // 擋 mousedown 轉焦點（保住 tag 輸入框草稿）＋擋按住拖動選字；
-  // pointerdown preventDefault 唔會抑制跟尾 click。
-  event.preventDefault()
   // N3：某啲 IME 路徑只 blur／唔出 compositionend（Safari 次序、切換 IME）——
   // pointerdown 視為組字已結束，清 flag 就夠：之後任何 setState → scheduleRender
   // 唔會被 composing 擋住，render 照出；compositionRenderPending 由下一次 flush
@@ -1133,30 +1188,34 @@ function onClick(event: MouseEvent): void {
   // snapshot 完即刻清，之後任何出口都唔會留舊引用；detail===0（鍵盤）唔讀唔清。
   // 淨加清空行、唔搬 snapshot 嘅話，下面 detail>0 分支會攞到 null、所有 tap 失效
   // （見 plan Conflicts #2）。
-  const gesture = event.detail > 0 ? pendingGesture : null
-  if (event.detail > 0) pendingGesture = null
-  if (event.button !== 0) return // 右／中鍵冇 click（auxclick/contextmenu）；鍵盤 click button===0 照過
-  const target = event.target
-  if (!(target instanceof Element)) return
-  if (event.detail === 0) {
-    // 鍵盤啟動（Enter/Space）：先落實焦點欄位，再由 target 現場解析派發。
+  try {
+    const gesture = event.detail > 0 ? pendingGesture : null
+    if (event.detail > 0) pendingGesture = null
+    if (event.button !== 0) return // 右／中鍵冇 click（auxclick/contextmenu）；鍵盤 click button===0 照過
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (event.detail === 0) {
+      // 鍵盤啟動（Enter/Space）：先落實焦點欄位，再由 target 現場解析派發。
+      commitFocusedField()
+      const { actionEl, tagEl, rowEl } = resolveGestureTarget(target)
+      if (actionEl !== null) void runAction(actionEl)
+      else if (tagEl !== null) void toggleTaskTag(tagEl)
+      else if (rowEl !== null) toggleExpand(rowEl) // 行唔 focusable，鍵盤理論上到唔到；對稱保留
+      return
+    }
+    // 指標 tap：用 pointerdown 鎖定嘅目標（頂部已 snapshot），唔理 click 自家 target。
+    if (gesture === null) return // 防禦：不變式話 detail>0 前必有 primary pointerdown 覆寫
+    if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
+    // gate 過咗（非空白手勢）先 commit：dirty 值喺 DOM 到 click 仍然喺度，而家落實。
+    // commit 觸發嘅 render 動唔到派發——下面用嘅係鎖定 element reference，dataset
+    // 喺節點被 innerHTML 換走後仍讀得到。
     commitFocusedField()
-    const { actionEl, tagEl, rowEl } = resolveGestureTarget(target)
-    if (actionEl !== null) void runAction(actionEl)
-    else if (tagEl !== null) void toggleTaskTag(tagEl)
-    else if (rowEl !== null) toggleExpand(rowEl) // 行唔 focusable，鍵盤理論上到唔到；對稱保留
-    return
+    if (gesture.actionEl !== null) void runAction(gesture.actionEl)
+    else if (gesture.tagEl !== null) void toggleTaskTag(gesture.tagEl)
+    else if (gesture.rowEl !== null) toggleExpand(gesture.rowEl)
+  } finally {
+    releaseGestureRender()
   }
-  // 指標 tap：用 pointerdown 鎖定嘅目標（頂部已 snapshot），唔理 click 自家 target。
-  if (gesture === null) return // 防禦：不變式話 detail>0 前必有 primary pointerdown 覆寫
-  if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
-  // gate 過咗（非空白手勢）先 commit：dirty 值喺 DOM 到 click 仍然喺度，而家落實。
-  // commit 觸發嘅 render 動唔到派發——下面用嘅係鎖定 element reference，dataset
-  // 喺節點被 innerHTML 換走後仍讀得到。
-  commitFocusedField()
-  if (gesture.actionEl !== null) void runAction(gesture.actionEl)
-  else if (gesture.tagEl !== null) void toggleTaskTag(gesture.tagEl)
-  else if (gesture.rowEl !== null) toggleExpand(gesture.rowEl)
 }
 
 function onFocusOut(event: FocusEvent): void {
@@ -1292,6 +1351,9 @@ async function runAction(el: HTMLElement): Promise<void> {
     case 'delete-task':
       await deleteTaskFlow(el.dataset.taskId ?? '')
       break
+    case 'toggle-park':
+      await togglePark(el.dataset.taskId ?? '')
+      break
     default:
       break
   }
@@ -1339,6 +1401,25 @@ async function togglePin(taskId: string): Promise<void> {
   } finally {
     toggleGuard.end(key)
     setToggleBusy(taskId, 'toggle-pin', false)
+  }
+}
+
+/** 暫緩切換：只改 status（todo ↔ park）；done 由 UI 層排除，唔會傳入。
+ *  樂觀更新 + 失敗還原 + toast 全部由 runOptimistic 統一（§4.4），唔另寫一套。 */
+async function togglePark(taskId: string): Promise<void> {
+  // task snapshot 喺 begin 前攞——parkPatch 計嘅係 pre-toggle 值，語義不變。
+  const task = store.getState().tasks.find((t) => t.id === taskId)
+  if (task === undefined) return
+  if (task.status === 'done') return // 完成任務冇暫緩控制；防舊 DOM 殘留
+  const key = toggleKey(taskId, 'toggle-park')
+  // Req2：同一任務同一控制 in-flight——靜靜 return，唔寫入、唔 toast、唔改狀態。
+  if (!toggleGuard.begin(key)) return
+  try {
+    setToggleBusy(taskId, 'toggle-park', true)
+    await runOptimistic(taskId, parkPatch(task))
+  } finally {
+    toggleGuard.end(key)
+    setToggleBusy(taskId, 'toggle-park', false)
   }
 }
 

@@ -38,6 +38,26 @@ function isPinLevelToken(token: string): boolean {
   return /\.pin(?![\w-])/.test(token)
 }
 
+/** toggle-park 按鈕（detail-actions）三態成像：由 main.ts 抽出 taskDetailMarkup
+ *  內嗰行 template，用字面替換模擬 template literal 求值——node 環境冇 DOM
+ *  （main.ts 頂層就要 document），唔能 import 直接呼叫 taskDetailMarkup；照現有
+ *  形狀守衛讀 source 嘅做法，但以替換令 todo／park／done 各自成像（T4–T7）。
+ *  替換唔中（template 寫法變咗）會令下游斷言跌紅，唔會靜靜過。 */
+function parkToggleMarkup(status: 'todo' | 'park' | 'done'): string {
+  const line = mainTs.split('\n').find((text) => text.includes('data-action="toggle-park"')) ?? ''
+  // 外層守衛結構：`status !== 'done'` 先輸出按鈕，else 係空字串——done 嘅成像。
+  expect(line).toContain("${task.status !== 'done' ?")
+  expect(line.trimEnd()).toMatch(/ : ''\}$/)
+  if (status === 'done') return ''
+  const button = /<button[\s\S]*?<\/button>/.exec(line)?.[0] ?? ''
+  const parked = status === 'park'
+  return button
+    .replace('${id}', 'task-1')
+    .replace("${task.status === 'park'}", parked ? 'true' : 'false')
+    .replace("${toggleBusyAttrs(task.id, 'toggle-park')}", '') // 非 busy：aria-disabled 唔輸出
+    .replace("${task.status === 'park' ? '取消暫緩' : '暫緩'}", parked ? '取消暫緩' : '暫緩')
+}
+
 describe('markup 形狀守衛', () => {
   it('.pin 按鈕內層係 pin-glyph span（aria-hidden），全 template 只出現一次', () => {
     const matches = mainTs.match(/<span class="pin-glyph" aria-hidden="true">\s*📌\s*<\/span>/g) ?? []
@@ -122,5 +142,61 @@ describe('markup 形狀守衛', () => {
       const hits = rules.filter((rule) => rule.selector.includes(selector))
       expect(hits, `${selector} 唔應該存在`).toHaveLength(0)
     }
+  })
+
+  it('.task-main 有 user-select: none（Req③ 自動覆蓋）', () => {
+    const rule = extractRules(styleBlock).find((r) => r.selector === '.task-main')
+    expect(rule?.body).toMatch(/(?<!-webkit-)user-select:\s*none/)
+    expect(rule?.body).toMatch(/-webkit-user-select:\s*none/)
+  })
+
+  it('.task-detail 唔受 user-select: none 限制', () => {
+    const rule = extractRules(styleBlock).find((r) => r.selector === '.task-detail')
+    expect(rule).toBeDefined()
+    expect(rule?.body).not.toMatch(/user-select:\s*none/)
+  })
+
+  it("main.ts runAction 有 case 'toggle-park'", () => {
+    const lines = mainTs.split('\n').map((l) => l.trim())
+    expect(lines.some((l) => /^case 'toggle-park':/.test(l))).toBe(true)
+  })
+})
+
+describe('toggle-park 按鈕（taskDetailMarkup detail-actions）', () => {
+  it('todo 任務：按鈕含 data-action／data-task-id／aria-label「暫緩」、aria-pressed=false、文字「暫緩」', () => {
+    const markup = parkToggleMarkup('todo')
+    expect(markup).toContain('data-action="toggle-park"')
+    expect(markup).toContain('data-task-id="task-1"')
+    expect(markup).toContain('aria-label="暫緩"')
+    expect(markup).toContain('aria-pressed="false"')
+    expect(markup).toContain('>暫緩</button>')
+  })
+
+  it('park 任務：aria-pressed=true、文字「取消暫緩」、aria-label 恒定「暫緩」', () => {
+    const markup = parkToggleMarkup('park')
+    expect(markup).toContain('aria-pressed="true"')
+    expect(markup).toContain('>取消暫緩</button>')
+    expect(markup).toContain('aria-label="暫緩"')
+    expect(markup).not.toContain('aria-pressed="false"')
+  })
+
+  it('done 任務：唔輸出 toggle-park 按鈕', () => {
+    // helper 已斷言 template 有 `${task.status !== 'done' ?` 守衛＋` : ''` 空 else
+    // ——守衛一唔喺度，呢條測試（連同其他三條）就會紅。
+    expect(parkToggleMarkup('done')).toBe('')
+  })
+
+  it('按鈕同時帶 data-action="toggle-park" 同 data-task-id——setToggleBusy selector 依賴', () => {
+    // setToggleBusy 用 button[data-action="${action}"][data-task-id="${CSS.escape(taskId)}"]
+    // 搵節點——兩個 data 屬性一定要落喺同一個 button element 上。
+    const button = /<button[\s\S]*?<\/button>/.exec(parkToggleMarkup('todo'))?.[0] ?? ''
+    expect(button).not.toBe('')
+    expect(button).toContain('class="btn park-toggle"')
+    expect(button).toContain('data-action="toggle-park"')
+    expect(button).toContain('data-task-id="task-1"')
+    // 屬性同序（D2 原樣）：aria-label 恒定「暫緩」，aria-pressed 反映狀態，busy attrs 墊尾。
+    expect(button).toMatch(
+      /data-action="toggle-park" data-task-id="task-1" aria-label="暫緩" aria-pressed="false"/,
+    )
   })
 })

@@ -1,8 +1,8 @@
 /**
- * Toggle in-flight guard —— 同一任務同一控制（完成／置頂）喺寫入未完成前擋第二次
+ * Toggle in-flight guard —— 同一任務同一控制（完成／置頂／暫緩）喺寫入未完成前擋第二次
  * 操作（fix-task-row-gesture-model Req2：「in-flight 期間第二次操作不寫入」「寫入
  * 完成後恢復可操作」「兩個控制互不阻塞」）。純邏輯、零 DOM：呼叫路徑
- * （main.ts toggleDone／togglePin）用 begin/end 包住寫入，markup 路徑
+ * （main.ts toggleDone／togglePin／togglePark）用 begin/end 包住寫入，markup 路徑
  * （taskRowMarkup）用 isBusy 查詢，兩邊 key 由 toggleKey 產生、字面一致。
  *
  * 儲存用 Set<string>。唔 export singleton —— 每個 createToggleGuard() 實例
@@ -10,7 +10,7 @@
  */
 
 /** Toggle 控制種類，對應按鈕嘅 data-action。 */
-export type ToggleAction = 'toggle-done' | 'toggle-pin'
+export type ToggleAction = 'toggle-done' | 'toggle-pin' | 'toggle-park'
 
 /**
  * 同一任務同一控制嘅 in-flight key。task id 係 uuid，唔含 ':'，用 ':' 做

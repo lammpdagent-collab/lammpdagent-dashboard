@@ -201,6 +201,8 @@
         display: flex;
         align-items: center;
         gap: 0.5rem;
+        user-select: none;
+        -webkit-user-select: none;
       }
       .task-title {
         flex: 1;
@@ -416,6 +418,9 @@
       .detail-actions {
         display: flex;
         justify-content: flex-end;
+      }
+      .park-toggle {
+        margin-right: auto;
       }
       /* 事件區 */
       .event-group + .event-group {
