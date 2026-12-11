@@ -17,7 +17,16 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { EventWindow } from './eventQuery'
 import { rowsWithTag } from './tagCatalog'
 import { hkDayStartEpoch, hkTodayDateString } from './time'
-import type { CycleDayRow, EventRow, SystemMetaRow, TagRow, TaskRow } from './types'
+import type {
+  CycleDayRow,
+  EventRelevance,
+  EventRelevanceRuleRow,
+  EventRow,
+  RelevanceMatchType,
+  SystemMetaRow,
+  TagRow,
+  TaskRow,
+} from './types'
 
 /** 讀結果通用：有 error 就 throw（訊息帶埋 PostgREST 原文）。 */
 function throwOnError(error: { message: string } | null, action: string): void {
@@ -193,6 +202,44 @@ export async function fetchSystemMeta(client: SupabaseClient): Promise<SystemMet
   return (data ?? []) as SystemMetaRow[]
 }
 
+/** 全部未軟刪任務（含歷史完成任務，任務專頁篩選用；分頁撈避免 1000 行截斷）。 */
+export async function fetchAllTasks(client: SupabaseClient): Promise<TaskRow[]> {
+  return fetchAllPages<TaskRow>('載入全部任務', ({ from, to }) =>
+    client
+      .from('tasks')
+      .select('*')
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .range(from, to),
+  )
+}
+
+/** 全部事件（事件專頁篩選＋管理分類統計用；分頁撈避免 1000 行截斷）。 */
+export async function fetchAllEvents(client: SupabaseClient): Promise<EventRow[]> {
+  return fetchAllPages<EventRow>('載入全部事件', ({ from, to }) =>
+    client.from('events').select('*').order('start_time', { ascending: true }).range(from, to),
+  )
+}
+
+/** 全部循環日對照表（事件專頁分組顯示與篩選用）。 */
+export async function fetchAllCycleDays(client: SupabaseClient): Promise<CycleDayRow[]> {
+  return fetchAllPages<CycleDayRow>('載入全部循環日', ({ from, to }) =>
+    client.from('cycle_days').select('*').order('date', { ascending: true }).range(from, to),
+  )
+}
+
+/** 事件相關性規則全表。 */
+export async function fetchRelevanceRules(
+  client: SupabaseClient,
+): Promise<EventRelevanceRuleRow[]> {
+  const { data, error } = await client
+    .from('event_relevance_rules')
+    .select('*')
+    .order('created_at', { ascending: true })
+  throwOnError(error, '載入事件分類規則')
+  return (data ?? []) as EventRelevanceRuleRow[]
+}
+
 // ---------------------------------------------------------------------------
 // is_owner RPC（R1-6 / D13）
 // ---------------------------------------------------------------------------
@@ -329,4 +376,48 @@ export async function deleteTag(client: SupabaseClient, name: string): Promise<v
     '刪除標籤',
   )
   throwOnError(error, '刪除標籤')
+}
+
+/** 新增事件相關性規則（DB trigger 會自動同步重算受影響嘅 events.relevance）。 */
+export async function insertRelevanceRule(
+  client: SupabaseClient,
+  matchType: RelevanceMatchType,
+  pattern: string,
+  relevance: EventRelevance,
+): Promise<EventRelevanceRuleRow> {
+  const { data, error } = await withWriteTimeout(
+    client
+      .from('event_relevance_rules')
+      .insert({ match_type: matchType, pattern, relevance })
+      .select()
+      .single(),
+    '新增事件分類規則',
+  )
+  throwOnError(error, '新增事件分類規則')
+  if (data === null) throw new Error('新增事件分類規則失敗：無回傳資料')
+  return data as EventRelevanceRuleRow
+}
+
+/** 更新既有事件相關性規則。 */
+export async function updateRelevanceRule(
+  client: SupabaseClient,
+  id: string,
+  patch: { pattern?: string; relevance?: EventRelevance },
+): Promise<EventRelevanceRuleRow> {
+  const { data, error } = await withWriteTimeout(
+    client.from('event_relevance_rules').update(patch).eq('id', id).select().single(),
+    '更新事件分類規則',
+  )
+  throwOnError(error, '更新事件分類規則')
+  if (data === null) throw new Error('更新事件分類規則失敗：無回傳資料')
+  return data as EventRelevanceRuleRow
+}
+
+/** 刪除事件相關性規則。 */
+export async function deleteRelevanceRule(client: SupabaseClient, id: string): Promise<void> {
+  const { error } = await withWriteTimeout(
+    client.from('event_relevance_rules').delete().eq('id', id),
+    '刪除事件分類規則',
+  )
+  throwOnError(error, '刪除事件分類規則')
 }

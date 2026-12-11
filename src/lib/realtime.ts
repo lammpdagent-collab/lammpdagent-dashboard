@@ -27,15 +27,25 @@ import {
 import { buildEventWindow } from './eventQuery'
 import { hkTodayDateString } from './time'
 import {
+  mergeAllEvent,
   mergeCycleDay,
   mergeEvent,
   mergeMeta,
+  mergeRelevanceRule,
   mergeTag,
   mergeTask,
   removeByKey,
+  removeRelevanceRule,
   type Store,
 } from './store'
-import type { CycleDayRow, EventRow, SystemMetaRow, TagRow, TaskRow } from './types'
+import type {
+  CycleDayRow,
+  EventRelevanceRuleRow,
+  EventRow,
+  SystemMetaRow,
+  TagRow,
+  TaskRow,
+} from './types'
 
 const CHANNEL_NAME = 'dashboard-realtime'
 
@@ -125,7 +135,11 @@ export function subscribeRealtime(
     if (payload.eventType === 'DELETE') {
       const id = payload.old.id
       if (id !== undefined) {
-        store.setState({ tasks: removeByKey(store.getState().tasks, (t) => t.id, id) })
+        const state = store.getState()
+        store.setState({
+          tasks: removeByKey(state.tasks, (t) => t.id, id),
+          allTasks: state.allTasksLoaded ? removeByKey(state.allTasks, (t) => t.id, id) : state.allTasks,
+        })
       }
       return
     }
@@ -138,11 +152,18 @@ export function subscribeRealtime(
     if (payload.eventType === 'DELETE') {
       const id = payload.old.id
       if (id !== undefined) {
-        store.setState({ events: removeByKey(store.getState().events, (e) => e.id, id) })
+        const state = store.getState()
+        store.setState({
+          events: removeByKey(state.events, (e) => e.id, id),
+          allEvents: state.allEventsLoaded
+            ? removeByKey(state.allEvents, (e) => e.id, id)
+            : state.allEvents,
+        })
       }
       return
     }
     const row = payload.new
+    mergeAllEvent(store, row)
     if (isOutOfWindow(row)) {
       store.setState({ events: removeByKey(store.getState().events, (e) => e.id, row.id) })
     } else {
@@ -177,10 +198,27 @@ export function subscribeRealtime(
   const onCycleDay = (payload: RealtimePostgresChangesPayload<CycleDayRow>): void => {
     changeCount += 1 // N1
     if (payload.eventType === 'DELETE') {
-      if (payload.old.date === hkTodayDateString(Date.now())) store.setState({ cycleToday: null })
+      const delDate = payload.old.date
+      if (delDate !== undefined) {
+        const nextMap = new Map(store.getState().cycleDays)
+        nextMap.delete(delDate)
+        const patch: { cycleDays: Map<string, string>; cycleToday?: null } = { cycleDays: nextMap }
+        if (delDate === hkTodayDateString(Date.now())) patch.cycleToday = null
+        store.setState(patch)
+      }
       return
     }
     mergeCycleDay(store, payload.new, hkTodayDateString(Date.now()))
+  }
+
+  const onRelevanceRule = (payload: RealtimePostgresChangesPayload<EventRelevanceRuleRow>): void => {
+    changeCount += 1 // N1
+    if (payload.eventType === 'DELETE') {
+      const id = payload.old.id
+      if (id !== undefined) removeRelevanceRule(store, id)
+      return
+    }
+    mergeRelevanceRule(store, payload.new)
   }
 
   const channel = client
@@ -190,6 +228,11 @@ export function subscribeRealtime(
     .on('postgres_changes', { event: '*', schema: 'public', table: 'system_meta' }, onMeta)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tags' }, onTag)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'cycle_days' }, onCycleDay)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'event_relevance_rules' },
+      onRelevanceRule,
+    )
     .subscribe((status) => {
       if (status === REALTIME_SUBSCRIBE_STATES.SUBSCRIBED) {
         store.setState({ connected: true })

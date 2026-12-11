@@ -530,7 +530,7 @@ describe('runBackup（主流程鐵律契約）', () => {
     expect(fake.rmCalls.filter((r) => r.recursive === true)).toHaveLength(0)
   })
 
-  it('② 五表全成功 → manifest 恰好寫一次；prune rmSync 次數與標的 = planPrune 結果', async () => {
+  it('② 全表成功 → manifest 恰好寫一次；prune rmSync 次數與標的 = planPrune 結果', async () => {
     // root 本身（prune 前 existsSync 檢查用）+ 15 個舊日期目錄 + 今日 outDir
     // → dated 共 16，keep=14 → plan 删最舊 2 個
     const oldDirs = makeOldDirs(ROOT)
@@ -540,7 +540,7 @@ describe('runBackup（主流程鐵律契約）', () => {
     expect(result.ok).toBe(true)
     expect(result.exitCode).toBe(0)
     expect(result.outDir).toBe(OUT_DIR)
-    expect(fake.writeCalls).toHaveLength(6) // 5 表 json + manifest，恰好各一次
+    expect(fake.writeCalls).toHaveLength(7) // 6 表 json + manifest，恰好各一次
     expect(fake.writeCalls.filter((w) => path.basename(w.path) === 'manifest.json')).toHaveLength(1)
     const names = [...oldDirs.map((d) => path.basename(d)), '2026-11-29']
     const expectedPrune = planPrune(names, 14) // ['2026-01-02', '2026-01-01']

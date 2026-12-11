@@ -2,7 +2,11 @@
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
 
 export type Database = {
-  
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: '14.18'
+  }
   "graphql_public": {
           Tables: {
             [_ in never]: never
@@ -33,6 +37,20 @@ export type Database = {
                   }
                   Update: {
                     "date"?: string,"day_label"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"event_relevance_rules": {
+                  Row: {
+                    "created_at": string,"id": string,"match_type": string,"pattern": string,"pattern_key": string | null,"relevance": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"id"?: string,"match_type": string,"pattern": string,"pattern_key"?: never,"relevance": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"id"?: string,"match_type"?: string,"pattern"?: string,"pattern_key"?: never,"relevance"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     
@@ -99,8 +117,14 @@ export type Database = {
             [_ in never]: never
           }
           Functions: {
-            "is_owner":
+            "compute_event_relevance":
+{ Args: { "p_title": string }; Returns: string
+                           },
+"is_owner":
 { Args: Record<PropertyKey, never>; Returns: boolean
+                           },
+"normalize_event_title":
+{ Args: { "p_title": string }; Returns: string
                            }
           }
           Enums: {

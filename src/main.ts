@@ -24,31 +24,58 @@
  */
 import type { AuthChangeEvent, Session, SupabaseClient } from '@supabase/supabase-js'
 import {
+  deleteRelevanceRule,
   deleteTag,
+  fetchAllCycleDays,
+  fetchAllEvents,
+  fetchAllTasks,
   fetchEvents,
+  fetchRelevanceRules,
   fetchSystemMeta,
   fetchTags,
   fetchTaskRowsWithTag,
   fetchTaskTagRows,
   fetchTasks,
   fetchTodayCycleDay,
+  insertRelevanceRule,
   insertTag,
   insertTask,
+  updateRelevanceRule,
   updateTask,
   updateTaskTags,
   type TaskPatch,
 } from './lib/api'
 import { resolveCurrentView, signIn } from './lib/auth'
 import { isDraftDirty } from './lib/draft'
+import {
+  CYCLE_DAY_LABELS,
+  classifyEventTitle,
+  countActiveAdvancedEventFilters,
+  countUnclassifiedTitles,
+  createDefaultEventFilter,
+  extractSourceCalendars,
+  filterEvents,
+  groupEventsByDate,
+  isDefaultEventFilter,
+  normalizeEventTitle,
+  summarizeDistinctTitles,
+  type DistinctTitleSummary,
+  type EventAccountFilter,
+  type EventAllDayMode,
+  type EventDateMode,
+  type EventTimeOfDay,
+} from './lib/eventFilter'
 import { buildEventWindow, eventState, filterClones, groupEvents } from './lib/eventQuery'
 import { subscribeRealtime, type RealtimeHandle } from './lib/realtime'
 import { shouldResyncNow } from './lib/resync'
 import {
   createInitialState,
   createStore,
+  mergeRelevanceRule,
   mergeTag,
   mergeTask,
   optimisticUpdate,
+  removeRelevanceRule,
   type AppState,
   type OptimisticTaskPatch,
 } from './lib/store'
@@ -62,6 +89,15 @@ import {
   saveDraft,
   taskDraftKey,
 } from './lib/tagDraft'
+import {
+  countActiveAdvancedTaskFilters,
+  createDefaultTaskFilter,
+  filterTasks,
+  isDefaultTaskFilter,
+  type TaskCompletedMode,
+  type TaskCreatedMode,
+  type TaskDueMode,
+} from './lib/taskFilter'
 import { isVisibleTask, parkPatch, pinPatch, sortTasks, tagUsageCounts, toggleStatus } from './lib/taskQuery'
 import {
   addDays,
@@ -70,13 +106,18 @@ import {
   formatHm,
   formatRange,
   hkTodayDateString,
+  toHkParts,
 } from './lib/time'
 import { createToggleGuard, toggleKey, type ToggleAction } from './lib/toggleGuard'
 import type {
+  AppTab,
   CycleDayRow,
+  EventRelevance,
+  EventRelevanceRuleRow,
   EventRow,
   SystemMetaRow,
   TagRow,
+  TaskPriority,
   TaskRow,
   TaskStatus,
 } from './lib/types'
@@ -152,7 +193,22 @@ function resetDraftUi(): void {
 }
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 /** 當次 pointer 手勢嘅目標（按下時鎖定）；click 時優先用佢，避免 mid-press render 令目標漂移。 */
-let pendingGesture: { actionEl: HTMLElement | null; tagEl: HTMLElement | null; rowEl: HTMLElement | null } | null = null
+let pendingGesture: {
+  actionEl: HTMLElement | null
+  tagEl: HTMLElement | null
+  rowEl: HTMLElement | null
+  eventRowEl: HTMLElement | null
+} | null = null
+/** D17：window pointerup 保險 timer epoch，快速連續手勢時跳過過期 timer。 */
+let pointerUpEpoch = 0
+/** 管理分類面板 UI 局部狀態（唔入 store）。 */
+let classifySubTab: 'titles' | 'keywords' = 'titles'
+let classifyTitleFilter: 'unclassified' | 'classified' | 'all' = 'unclassified'
+let classifySearch = ''
+let classifyTitleLimit = 50
+let eventsDisplayLimit = 200
+let loadingSecondary = false
+let addingKeywordRule = false
 /** 啱啱成功清空嘅輸入框 id——下一個 render 唔好還原草稿。 */
 const skipDraftRestore = new Set<string>()
 
@@ -189,7 +245,14 @@ const fieldBaseline = new Map<string, string>()
 // Boot 與認證閘
 // ---------------------------------------------------------------------------
 
+function readHashTab(): AppTab {
+  const hash = location.hash.replace(/^#/, '')
+  if (hash === 'tasks' || hash === 'events') return hash
+  return 'home'
+}
+
 function boot(): void {
+  store.setState({ tab: readHashTab() })
   wireDelegation()
   wireClockResync()
   try {
@@ -262,7 +325,10 @@ async function enterReady(): Promise<void> {
     }
     await ensureRealtime() // m5：先訂閱——initial load 期間其他裝置嘅變更唔會漏
     await loadAll('initial')
-    if (store.getState().view === 'ready') startClock() // M3：ready 先開時鐘
+    if (store.getState().view === 'ready') {
+      startClock() // M3：ready 先開時鐘
+      void loadSecondaryData() // 背景非阻塞載入全部事件／任務／規則，令底部未分類 badge 同專頁即時就緒
+    }
   } catch (error) {
     console.warn('[enterReady] 失敗', error)
     stopClock() // N6：catch 係唯一冇清時鐘嘅出口——補返（見上：任何非 ready 出口都唔留時鐘）
@@ -367,7 +433,54 @@ async function loadAll(mode: 'initial' | 'resync'): Promise<boolean> {
       console.warn('[loadAll] 事件闖入後 resync 失敗，保留舊畫面', error),
     )
   }
+  if (mode === 'resync' && (store.getState().allTasksLoaded || store.getState().allEventsLoaded)) {
+    void loadSecondaryData()
+  }
   return true
+}
+
+/** 背景載入專頁與未分類 badge 所需全量資料（全部任務／全部事件／規則／循環日）；失敗只 warn 唔影響主頁。 */
+async function loadSecondaryData(): Promise<void> {
+  if (client === null || loadingSecondary) return
+  loadingSecondary = true
+  try {
+    const settled = await Promise.allSettled([
+      fetchAllTasks(client),
+      fetchAllEvents(client),
+      fetchRelevanceRules(client),
+      fetchAllCycleDays(client),
+    ])
+    if (store.getState().view !== 'ready') return
+    const patch: Partial<AppState> = {}
+    const [allTasksR, allEventsR, rulesR, cycleDaysR] = settled
+    if (allTasksR.status === 'fulfilled') {
+      patch.allTasks = allTasksR.value
+      patch.allTasksLoaded = true
+    } else {
+      console.warn('[secondary] 載入全部任務失敗', allTasksR.reason)
+    }
+    if (allEventsR.status === 'fulfilled') {
+      patch.allEvents = allEventsR.value
+      patch.allEventsLoaded = true
+    } else {
+      console.warn('[secondary] 載入全部事件失敗', allEventsR.reason)
+    }
+    if (rulesR.status === 'fulfilled') {
+      patch.relevanceRules = rulesR.value
+    } else {
+      console.warn('[secondary] 載入分類規則失敗', rulesR.reason)
+    }
+    if (cycleDaysR.status === 'fulfilled') {
+      const map = new Map<string, string>()
+      for (const row of cycleDaysR.value) map.set(row.date, row.day_label)
+      patch.cycleDays = map
+    } else {
+      console.warn('[secondary] 載入循環日對照表失敗', cycleDaysR.reason)
+    }
+    if (Object.keys(patch).length > 0) store.setState(patch)
+  } finally {
+    loadingSecondary = false
+  }
 }
 
 async function refreshTagUsage(): Promise<void> {
@@ -434,17 +547,8 @@ function startClock(): void {
       void resyncNow() // 跨日 → 靜默重新載入（唔閃骨架屏）
       return
     }
-    // N5：開住 native picker（<select> 下拉／<input type=date> 日曆彈窗）時，
-    // 全量 innerHTML 重繪會閂掉佢——跳過呢次純時間性重繪，下個 tick（picker
-    // 閉咗）先恢復。只跳 tick 觸發嘅 render；資料變更（store setState）嘅
-    // render 照做，唔受影響。
-    const active = document.activeElement
-    if (
-      active instanceof HTMLSelectElement ||
-      (active instanceof HTMLInputElement && active.type === 'date')
-    ) {
-      return
-    }
+    // N5 / D17：開住 native picker 時跳過純時間性重繪，免閂彈窗。
+    if (isNativePickerFocused()) return
     store.setState({}) // 強制 render：灰／進行中／警告按時間更新
   }, CLOCK_TICK_MS)
 }
@@ -568,19 +672,22 @@ function scheduleRender(): void {
   })
 }
 
+const PICKER_INPUT_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color'])
+
+/** D17：統一判斷焦點係咪喺 native picker 控制項（select / date / time / color 等）。 */
+function isNativePickerFocused(): boolean {
+  const active = document.activeElement
+  if (active instanceof HTMLSelectElement) return true
+  return active instanceof HTMLInputElement && PICKER_INPUT_TYPES.has(active.type)
+}
+
 /** 清 suppress 並按需補一次 render（click finally／pointercancel／保險共用）。
  *  N5 同理：開住 native picker 時唔好全量重繪（會閂 popup）——留住 renderDeferred，
  *  等 onFocusOut／change 收尾後的下一次 scheduleRender 自然沖走。 */
 function releaseGestureRender(): void {
   suppressRenderUntilClick = false
   if (!renderDeferred) return
-  const active = document.activeElement
-  if (
-    active instanceof HTMLSelectElement ||
-    (active instanceof HTMLInputElement && active.type === 'date')
-  ) {
-    return
-  }
+  if (isNativePickerFocused()) return
   renderDeferred = false
   scheduleRender()
 }
@@ -623,9 +730,15 @@ interface FocusSnapshot {
   draft: string | null
 }
 
+/** 按 id 由主頁 tasks 或專頁 allTasks 搵任務（令任務專頁歷史完成任務同樣可編輯／切換）。 */
+function findTaskById(taskId: string): TaskRow | undefined {
+  const state = store.getState()
+  return state.tasks.find((t) => t.id === taskId) ?? state.allTasks.find((t) => t.id === taskId)
+}
+
 /** M2：任務欄位對應嘅 store state 值（未知 field／行唔喺度 → null）。 */
 function taskFieldStateValue(taskId: string, field: string): string | null {
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task === undefined) return null
   switch (field) {
     case 'title':
@@ -668,8 +781,35 @@ function captureFocus(): FocusSnapshot | null {
   const isText = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
   const start = isText ? el.selectionStart : null
   const end = isText ? el.selectionEnd : null
-  if (el.id === 'new-task-input' || el.id === 'new-tag-input' || el.id === 'manage-tag-input') {
-    return { selector: `#${el.id}`, start, end, draft: isText ? el.value : null }
+  const FOCUS_PRESERVE_IDS = new Set([
+    'new-task-input',
+    'new-tag-input',
+    'manage-tag-input',
+    'task-filter-keyword',
+    'event-filter-keyword',
+    'classify-search-input',
+    'classify-keyword-input',
+    'classify-keyword-rel',
+    'task-due-from',
+    'task-due-to',
+    'task-created-from',
+    'task-created-to',
+    'task-completed-from',
+    'task-completed-to',
+    'event-date-from',
+    'event-date-to',
+  ])
+  if (FOCUS_PRESERVE_IDS.has(el.id)) {
+    const isFilterLiveInput =
+      el.id === 'task-filter-keyword' ||
+      el.id === 'event-filter-keyword' ||
+      el.id === 'classify-search-input'
+    return {
+      selector: `#${el.id}`,
+      start,
+      end,
+      draft: isText && !isFilterLiveInput ? el.value : null,
+    }
   }
   const field = el.dataset.field
   const taskId = el.dataset.taskId
@@ -718,7 +858,12 @@ function restoreFocus(snapshot: FocusSnapshot | null): void {
 // 呢套 id-keyed 機制假設「同時只有一個 #new-tag-input」（expandedTaskId 只容一行展開）。
 // captureDrafts／restoreDrafts 只認元素 id，分唔到任務——現時安全只因為同時只有一行展開。
 // 若日後支援多行同時展開，標籤輸入框要改用 tagDrafts（按 taskId 分開），唔可以靠呢條路徑。
-const DRAFT_IDS = ['new-task-input', 'new-tag-input', 'manage-tag-input'] as const
+const DRAFT_IDS = [
+  'new-task-input',
+  'new-tag-input',
+  'manage-tag-input',
+  'classify-keyword-input',
+] as const
 
 /** 非焦點中但已有文字嘅輸入框草稿（例如打咗「新增任務」標題未提交時 realtime 更新）。 */
 function captureDrafts(): Map<string, string> {
@@ -818,15 +963,39 @@ function renderFatal(message: string): void {
     </main>`
 }
 
+const RELEVANCE_ZH: Record<EventRelevance, string> = {
+  linked: '相關',
+  context: '參考',
+  noise: '忽略',
+}
+const WEEKDAY_CHIPS: Array<[number, string]> = [
+  [1, '一'],
+  [2, '二'],
+  [3, '三'],
+  [4, '四'],
+  [5, '五'],
+  [6, '六'],
+  [0, '日'],
+]
+
 function readyMarkup(state: AppState): string {
   const now = Date.now()
   const todayStr = hkTodayDateString(now)
   const warnings = syncWarnings(state.meta, now)
-  // realtime merge 冇做 clone 過濾——render 層再過一次（冪等，O(n)）
-  const groups = groupEvents(filterClones(state.events), now)
-  const expandedId = state.tasks.some((task) => task.id === state.expandedTaskId)
-    ? state.expandedTaskId
-    : null
+  const titleSummaries = state.allEventsLoaded
+    ? summarizeDistinctTitles(state.allEvents, state.relevanceRules)
+    : []
+  const unclassifiedCount = countUnclassifiedTitles(titleSummaries)
+
+  let bodyHtml = ''
+  if (state.tab === 'tasks') {
+    bodyHtml = tasksViewMarkup(state, now)
+  } else if (state.tab === 'events') {
+    bodyHtml = eventsViewMarkup(state, now, todayStr, titleSummaries)
+  } else {
+    bodyHtml = homeViewMarkup(state, now, todayStr)
+  }
+
   return `
     <main class="layout">
       ${
@@ -845,51 +1014,617 @@ function readyMarkup(state: AppState): string {
             : `<span class="cycle">今日 Day ${esc(state.cycleToday.day_label)}</span>`
         }
       </header>
-      <div class="columns">
-        <section class="panel">
-          <div class="panel-head">
-            <h2>任務</h2>
-            <button type="button" class="btn ghost small" data-action="manage-tags">管理標籤</button>
-          </div>
-          ${state.manageOpen ? managePanelMarkup(state) : ''}
-          <div class="add-row">
-            <input id="new-task-input" type="text" placeholder="新增任務——只填標題" autocomplete="off" />
-            <button type="button" class="btn" data-action="add-task">新增</button>
-          </div>
-          <ul class="task-list">
-            ${
-              sortTasks(state.tasks)
-                .map((task) => taskRowMarkup(task, state, expandedId))
-                .join('') || '<li class="empty">暫無任務</li>'
-            }
-          </ul>
-        </section>
-        <section class="panel">
-          <h2>事件</h2>
-          <div class="event-group">
-            <h3 class="group-title">${esc(formatGroupTitle('今日', todayStr))}</h3>
-            ${eventListMarkup(groups.today, now)}
-          </div>
-          <div class="event-group">
-            <h3 class="group-title">${esc(formatGroupTitle('聽日', addDays(todayStr, 1)))}</h3>
-            ${eventListMarkup(groups.tomorrow, now)}
-          </div>
-          <div class="event-group">
-            <h3 class="group-title">Upcoming</h3>
-            ${
-              groups.upcoming.length === 0
-                ? '<p class="empty">無事件</p>' // R3-2：照出標題＋「無事件」，唔隱藏區塊
-                : groups.upcoming
-                    .map(
-                      (day) =>
-                        `<h4 class="group-sub">${esc(day.label)}</h4>${eventListMarkup(day.events, now)}`,
-                    )
-                    .join('')
-            }
-          </div>
-        </section>
+      ${bodyHtml}
+    </main>
+    ${bottomNavMarkup(state.tab, unclassifiedCount)}`
+}
+
+function bottomNavMarkup(activeTab: AppTab, unclassifiedCount: number): string {
+  const badge =
+    unclassifiedCount > 0
+      ? `<span class="nav-badge" aria-label="${unclassifiedCount} 個未分類事件標題">${unclassifiedCount > 99 ? '99+' : unclassifiedCount}</span>`
+      : ''
+  return `
+    <nav class="bottom-nav" aria-label="主導航">
+      <div class="bottom-nav-inner">
+        <button type="button" class="nav-tab${activeTab === 'home' ? ' active' : ''}" data-action="switch-tab" data-tab="home" aria-current="${activeTab === 'home' ? 'page' : 'false'}">
+          <span class="nav-icon" aria-hidden="true">🏠</span>
+          <span>主頁</span>
+        </button>
+        <button type="button" class="nav-tab${activeTab === 'tasks' ? ' active' : ''}" data-action="switch-tab" data-tab="tasks" aria-current="${activeTab === 'tasks' ? 'page' : 'false'}">
+          <span class="nav-icon" aria-hidden="true">✓</span>
+          <span>任務</span>
+        </button>
+        <button type="button" class="nav-tab${activeTab === 'events' ? ' active' : ''}" data-action="switch-tab" data-tab="events" aria-current="${activeTab === 'events' ? 'page' : 'false'}">
+          <span class="nav-icon" aria-hidden="true">📅</span>
+          <span>事件</span>
+          ${badge}
+        </button>
       </div>
-    </main>`
+    </nav>`
+}
+
+function homeViewMarkup(state: AppState, now: number, todayStr: string): string {
+  // realtime merge 冇做 clone 過濾——render 層再過一次（冪等，O(n)）
+  const groups = groupEvents(filterClones(state.events), now)
+  const expandedId = state.tasks.some((task) => task.id === state.expandedTaskId)
+    ? state.expandedTaskId
+    : null
+  return `
+    <div class="columns">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>任務</h2>
+          <button type="button" class="btn ghost small" data-action="manage-tags">管理標籤</button>
+        </div>
+        ${state.manageOpen ? managePanelMarkup(state) : ''}
+        <div class="add-row">
+          <input id="new-task-input" type="text" placeholder="新增任務——只填標題" autocomplete="off" />
+          <button type="button" class="btn" data-action="add-task">新增</button>
+        </div>
+        <ul class="task-list">
+          ${
+            sortTasks(state.tasks)
+              .map((task) => taskRowMarkup(task, state, expandedId))
+              .join('') || '<li class="empty">暫無任務</li>'
+          }
+        </ul>
+      </section>
+      <section class="panel">
+        <h2>事件</h2>
+        <div class="event-group">
+          <h3 class="group-title">${esc(formatGroupTitle('今日', todayStr))}</h3>
+          ${eventListMarkup(groups.today, now)}
+        </div>
+        <div class="event-group">
+          <h3 class="group-title">${esc(formatGroupTitle('聽日', addDays(todayStr, 1)))}</h3>
+          ${eventListMarkup(groups.tomorrow, now)}
+        </div>
+        <div class="event-group">
+          <h3 class="group-title">Upcoming</h3>
+          ${
+            groups.upcoming.length === 0
+              ? '<p class="empty">無事件</p>' // R3-2：照出標題＋「無事件」，唔隱藏區塊
+              : groups.upcoming
+                  .map(
+                    (day) =>
+                      `<h4 class="group-sub">${esc(day.label)}</h4>${eventListMarkup(day.events, now)}`,
+                  )
+                  .join('')
+          }
+        </div>
+      </section>
+    </div>`
+}
+
+function tasksViewMarkup(state: AppState, now: number): string {
+  const sourceTasks = state.allTasksLoaded ? state.allTasks : state.tasks
+  const f = state.taskFilter
+  const filtered = filterTasks(sourceTasks, f, now)
+  const expandedId = filtered.some((t) => t.id === state.expandedTaskId)
+    ? state.expandedTaskId
+    : null
+  const advCount = countActiveAdvancedTaskFilters(f)
+  const isDefault = isDefaultTaskFilter(f)
+  const orderedTags = [...state.tags].sort(
+    (a, b) =>
+      (state.tagUsage.get(b.name) ?? 0) - (state.tagUsage.get(a.name) ?? 0) ||
+      a.name.localeCompare(b.name, 'zh-Hant'),
+  )
+
+  const statusChips: Array<[TaskStatus, string]> = [
+    ['todo', '待辦'],
+    ['park', '暫緩'],
+    ['done', '已完成'],
+  ]
+  const dueModes: Array<[TaskDueMode, string]> = [
+    ['all', '全部'],
+    ['today', '今日'],
+    ['overdue', '逾期'],
+    ['week', '未來 7 日'],
+    ['none', '無到期日'],
+    ['range', '指定範圍'],
+  ]
+  const createdModes: Array<[TaskCreatedMode, string]> = [
+    ['all', '不限'],
+    ['7d', '最近 7 日'],
+    ['30d', '最近 30 日'],
+    ['range', '指定範圍'],
+  ]
+  const completedModes: Array<[TaskCompletedMode, string]> = [
+    ['all', '不限'],
+    ['today', '今日'],
+    ['7d', '最近 7 日'],
+    ['30d', '最近 30 日'],
+    ['range', '指定範圍'],
+  ]
+
+  return `
+    <div class="sticky-filter">
+      <div class="filter-top">
+        <input id="task-filter-keyword" class="filter-search" type="search" placeholder="搜尋任務標題或筆記…" autocomplete="off" value="${esc(f.keyword)}" />
+        <button type="button" class="btn ghost small" data-action="toggle-task-adv" aria-expanded="${state.taskFilterAdvancedOpen}">進階篩選${advCount > 0 ? ` (${advCount})` : ''} ${state.taskFilterAdvancedOpen ? '▴' : '▾'}</button>
+        ${isDefault ? '' : '<button type="button" class="btn ghost small" data-action="reset-task-filter">重設</button>'}
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">狀態</span>
+        ${statusChips
+          .map(
+            ([v, label]) =>
+              `<button type="button" class="chip${f.statuses.includes(v) ? ' active' : ''}" data-action="tf-status" data-value="${v}" aria-pressed="${f.statuses.includes(v)}">${label}</button>`,
+          )
+          .join('')}
+      </div>
+      ${
+        orderedTags.length === 0
+          ? ''
+          : `<div class="filter-row">
+              <span class="filter-label">標籤</span>
+              ${orderedTags
+                .map(
+                  (t) =>
+                    `<button type="button" class="chip${f.tags.includes(t.name) ? ' active' : ''}" data-action="tf-tag" data-value="${esc(t.name)}" aria-pressed="${f.tags.includes(t.name)}">${esc(t.name)}</button>`,
+                )
+                .join('')}
+            </div>`
+      }
+      ${
+        state.taskFilterAdvancedOpen
+          ? `<div class="filter-advanced">
+              <div class="filter-row">
+                <span class="filter-label">優先度</span>
+                ${PRIORITY_OPTIONS.map(
+                  ([v, label]) =>
+                    `<button type="button" class="chip${f.priorities.includes(v as TaskPriority) ? ' active' : ''}" data-action="tf-priority" data-value="${v}" aria-pressed="${f.priorities.includes(v as TaskPriority)}">${label}</button>`,
+                ).join('')}
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">到期日</span>
+                ${dueModes
+                  .map(
+                    ([v, label]) =>
+                      `<button type="button" class="chip${f.dueMode === v ? ' active' : ''}" data-action="tf-due-mode" data-value="${v}">${label}</button>`,
+                  )
+                  .join('')}
+                ${
+                  f.dueMode === 'range'
+                    ? `<span class="date-range-inputs"><input id="task-due-from" type="date" value="${esc(f.dueFrom)}" /><span>至</span><input id="task-due-to" type="date" value="${esc(f.dueTo)}" /></span>`
+                    : ''
+                }
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">分類</span>
+                ${CATEGORY_OPTIONS.map(
+                  ([v, label]) =>
+                    `<button type="button" class="chip${f.categories.includes(v) ? ' active' : ''}" data-action="tf-category" data-value="${v}" aria-pressed="${f.categories.includes(v)}">${label}</button>`,
+                ).join('')}
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">建立日</span>
+                ${createdModes
+                  .map(
+                    ([v, label]) =>
+                      `<button type="button" class="chip${f.createdMode === v ? ' active' : ''}" data-action="tf-created-mode" data-value="${v}">${label}</button>`,
+                  )
+                  .join('')}
+                ${
+                  f.createdMode === 'range'
+                    ? `<span class="date-range-inputs"><input id="task-created-from" type="date" value="${esc(f.createdFrom)}" /><span>至</span><input id="task-created-to" type="date" value="${esc(f.createdTo)}" /></span>`
+                    : ''
+                }
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">完成日</span>
+                ${completedModes
+                  .map(
+                    ([v, label]) =>
+                      `<button type="button" class="chip${f.completedMode === v ? ' active' : ''}" data-action="tf-completed-mode" data-value="${v}">${label}</button>`,
+                  )
+                  .join('')}
+                ${
+                  f.completedMode === 'range'
+                    ? `<span class="date-range-inputs"><input id="task-completed-from" type="date" value="${esc(f.completedFrom)}" /><span>至</span><input id="task-completed-to" type="date" value="${esc(f.completedTo)}" /></span>`
+                    : ''
+                }
+              </div>
+            </div>`
+          : ''
+      }
+    </div>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>任務 <span class="result-count">（顯示 ${filtered.length} / ${sourceTasks.length} 項）</span></h2>
+        <button type="button" class="btn ghost small" data-action="manage-tags">管理標籤</button>
+      </div>
+      ${state.manageOpen ? managePanelMarkup(state) : ''}
+      <div class="add-row">
+        <input id="new-task-input" type="text" placeholder="新增任務——只填標題" autocomplete="off" />
+        <button type="button" class="btn" data-action="add-task">新增</button>
+      </div>
+      ${!state.allTasksLoaded ? '<p class="loading-note">正在載入完整任務歷史…</p>' : ''}
+      <ul class="task-list">
+        ${
+          filtered.map((task) => taskRowMarkup(task, state, expandedId)).join('') ||
+          '<li class="empty">沒有符合篩選條件的任務</li>'
+        }
+      </ul>
+    </section>`
+}
+
+function eventsViewMarkup(
+  state: AppState,
+  now: number,
+  todayStr: string,
+  titleSummaries: DistinctTitleSummary[],
+): string {
+  const f = state.eventFilter
+  const sourceEvents = state.allEventsLoaded ? state.allEvents : state.events
+  const filtered = filterEvents(sourceEvents, f, now, state.cycleDays)
+  const visibleEvents = filtered.slice(0, eventsDisplayLimit)
+  const dateGroups = groupEventsByDate(visibleEvents, state.cycleDays)
+  const calendars = extractSourceCalendars(sourceEvents)
+  const advCount = countActiveAdvancedEventFilters(f)
+  const isDefault = isDefaultEventFilter(f)
+  const todayDayLabel = state.cycleToday?.day_label ?? state.cycleDays.get(todayStr) ?? null
+  const todayWeekday = toHkParts(now).weekday
+
+  const relChips: Array<[EventRelevance, string]> = [
+    ['linked', '相關'],
+    ['context', '參考'],
+    ['noise', '忽略'],
+  ]
+  const dateModes: Array<[EventDateMode, string]> = [
+    ['today', '今日'],
+    ['7d', '未來 7 日'],
+    ['30d', '未來 30 日'],
+    ['past30d', '過去 30 日'],
+    ['all', '全部'],
+    ['range', '指定範圍'],
+  ]
+  const allDayModes: Array<[EventAllDayMode, string]> = [
+    ['all', '全部'],
+    ['allday', '全日'],
+    ['timed', '有時間'],
+  ]
+  const todChips: Array<[EventTimeOfDay, string]> = [
+    ['morning', '上午'],
+    ['afternoon', '下午'],
+    ['evening', '晚上'],
+  ]
+  const accountModes: Array<[EventAccountFilter, string]> = [
+    ['all', '全部'],
+    ['work', '💼 學校'],
+    ['personal', '🏠 私人'],
+  ]
+
+  return `
+    <div class="sticky-filter">
+      <div class="filter-top">
+        <input id="event-filter-keyword" class="filter-search" type="search" placeholder="搜尋標題、地點或備註…" autocomplete="off" value="${esc(f.keyword)}" />
+        <button type="button" class="btn ghost small" data-action="toggle-event-adv" aria-expanded="${state.eventFilterAdvancedOpen}">進階篩選${advCount > 0 ? ` (${advCount})` : ''} ${state.eventFilterAdvancedOpen ? '▴' : '▾'}</button>
+        ${isDefault ? '' : '<button type="button" class="btn ghost small" data-action="reset-event-filter">重設</button>'}
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">相關性</span>
+        ${relChips
+          .map(
+            ([v, label]) =>
+              `<button type="button" class="chip${f.relevances.includes(v) ? ' active' : ''}" data-action="ef-rel" data-value="${v}" aria-pressed="${f.relevances.includes(v)}">${label}</button>`,
+          )
+          .join('')}
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">日期</span>
+        ${dateModes
+          .map(
+            ([v, label]) =>
+              `<button type="button" class="chip${f.dateMode === v ? ' active' : ''}" data-action="ef-date-mode" data-value="${v}">${label}</button>`,
+          )
+          .join('')}
+        ${
+          f.dateMode === 'range'
+            ? `<span class="date-range-inputs"><input id="event-date-from" type="date" value="${esc(f.dateFrom)}" /><span>至</span><input id="event-date-to" type="date" value="${esc(f.dateTo)}" /></span>`
+            : ''
+        }
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">循環日</span>
+        ${CYCLE_DAY_LABELS.map((d) => {
+          const isToday = todayDayLabel === d
+          const active = f.dayCycles.includes(d)
+          return `<button type="button" class="chip${active ? ' active' : ''}${isToday ? ' today-hint' : ''}" data-action="ef-day" data-value="${d}" aria-pressed="${active}" title="${isToday ? '今日循環日' : `Day ${d}`}">Day ${d}${isToday ? ' · 今日' : ''}</button>`
+        }).join('')}
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">星期</span>
+        ${WEEKDAY_CHIPS.map(([wd, label]) => {
+          const isToday = todayWeekday === wd
+          const active = f.weekdays.includes(wd)
+          return `<button type="button" class="chip${active ? ' active' : ''}${isToday ? ' today-hint' : ''}" data-action="ef-weekday" data-value="${wd}" aria-pressed="${active}" title="${isToday ? '今日星期' : `星期${label}`}">${label}</button>`
+        }).join('')}
+      </div>
+      ${
+        state.eventFilterAdvancedOpen
+          ? `<div class="filter-advanced">
+              ${
+                calendars.length === 0
+                  ? ''
+                  : `<div class="filter-row">
+                      <span class="filter-label">日曆</span>
+                      ${calendars
+                        .map(
+                          (cal) =>
+                            `<button type="button" class="chip${f.sourceCalendars.includes(cal) ? ' active' : ''}" data-action="ef-cal" data-value="${esc(cal)}" aria-pressed="${f.sourceCalendars.includes(cal)}">${esc(cal)}</button>`,
+                        )
+                        .join('')}
+                    </div>`
+              }
+              <div class="filter-row">
+                <span class="filter-label">類型</span>
+                ${allDayModes
+                  .map(
+                    ([v, label]) =>
+                      `<button type="button" class="chip${f.allDayMode === v ? ' active' : ''}" data-action="ef-allday" data-value="${v}">${label}</button>`,
+                  )
+                  .join('')}
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">時段</span>
+                ${todChips
+                  .map(
+                    ([v, label]) =>
+                      `<button type="button" class="chip${f.timeOfDay.includes(v) ? ' active' : ''}" data-action="ef-tod" data-value="${v}" aria-pressed="${f.timeOfDay.includes(v)}">${label}</button>`,
+                  )
+                  .join('')}
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">帳號</span>
+                ${accountModes
+                  .map(
+                    ([v, label]) =>
+                      `<button type="button" class="chip${f.account === v ? ' active' : ''}" data-action="ef-account" data-value="${v}">${label}</button>`,
+                  )
+                  .join('')}
+              </div>
+              <div class="filter-row">
+                <span class="filter-label">其他</span>
+                <button type="button" class="chip${f.hasLocation ? ' active' : ''}" data-action="ef-has-location" aria-pressed="${f.hasLocation}">有地點</button>
+                <button type="button" class="chip${f.hasDescription ? ' active' : ''}" data-action="ef-has-desc" aria-pressed="${f.hasDescription}">有備註</button>
+                <button type="button" class="chip${f.hideCancelled ? ' active' : ''}" data-action="ef-hide-cancelled" aria-pressed="${f.hideCancelled}">隱藏已取消</button>
+              </div>
+            </div>`
+          : ''
+      }
+    </div>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>事件 <span class="result-count">（顯示 ${filtered.length} 筆）</span></h2>
+        <button type="button" class="btn ghost small" data-action="toggle-classify">管理分類</button>
+      </div>
+      ${state.classifyOpen ? classifyPanelMarkup(state, titleSummaries) : ''}
+      ${!state.allEventsLoaded ? '<p class="loading-note">正在載入完整事件清單…</p>' : ''}
+      ${
+        dateGroups.length === 0
+          ? '<p class="empty">沒有符合篩選條件的事件</p>'
+          : dateGroups
+              .map(
+                (group) => `
+                <div class="group-head-row">
+                  <h3 class="group-title">${esc(group.label)}</h3>
+                  ${group.dayCycle !== null ? `<span class="day-pill">Day ${esc(group.dayCycle)}</span>` : ''}
+                </div>
+                <ul class="event-list">
+                  ${group.events
+                    .map((row) => eventPageRowMarkup(row, now, state.expandedEventId === row.id, state.relevanceRules))
+                    .join('')}
+                </ul>`,
+              )
+              .join('')
+      }
+      ${
+        filtered.length > visibleEvents.length
+          ? `<div style="margin-top:0.75rem;text-align:center"><button type="button" class="btn ghost small" data-action="events-show-more">顯示更多（尚餘 ${filtered.length - visibleEvents.length} 筆）</button></div>`
+          : ''
+      }
+    </section>`
+}
+
+function eventPageRowMarkup(
+  row: EventRow,
+  now: number,
+  expanded: boolean,
+  rules: readonly EventRelevanceRuleRow[],
+): string {
+  const display = eventState(row, now)
+  const icon = row.account_key === 'work' ? '💼' : '🏠'
+  const time = display.allDay
+    ? '全日'
+    : display.ongoing
+      ? `進行中（至 ${formatHm(Date.parse(row.end_time))}）`
+      : formatRange(Date.parse(row.start_time), Date.parse(row.end_time))
+  const rel = (row.relevance as EventRelevance) ?? 'context'
+  const cancelledBadge = row.cancelled_at !== null ? '<span class="rel-pill cancelled">已取消</span>' : ''
+  const relBadge = `<span class="rel-pill ${esc(rel)}">${esc(RELEVANCE_ZH[rel] ?? rel)}</span>`
+  const detail = expanded ? eventDetailMarkup(row, rules) : ''
+
+  return `
+    <li class="event-row clickable${display.past ? ' past' : ''}${display.allDay ? ' allday' : ''}${expanded ? ' expanded' : ''}" data-event-id="${esc(row.id)}">
+      <div class="event-main">
+        <span class="ev-icon" aria-hidden="true">${icon}</span>
+        <span class="ev-time">${esc(time)}</span>
+        <span class="ev-title">${esc(row.title)}</span>
+        ${cancelledBadge}
+        ${relBadge}
+      </div>
+      ${detail}
+    </li>`
+}
+
+function eventDetailMarkup(row: EventRow, rules: readonly EventRelevanceRuleRow[]): string {
+  const cls = classifyEventTitle(row.title, rules)
+  const matchNote =
+    cls.source === 'exact'
+      ? '精準標題規則'
+      : cls.source === 'keyword' && cls.matchedRule !== null
+        ? `關鍵字「${cls.matchedRule.pattern}」`
+        : cls.source === 'day-marker'
+          ? '循環日標記'
+          : '未分類（預設參考）'
+  const relOptions: Array<[EventRelevance, string]> = [
+    ['linked', '相關'],
+    ['context', '參考'],
+    ['noise', '忽略'],
+  ]
+  return `
+    <div class="event-detail">
+      <div class="event-detail-meta">
+        <span>日曆：${esc(row.source_calendar ?? '未標示')}</span>
+        <span>帳號：${row.account_key === 'work' ? '學校 (work)' : '私人 (personal)'}</span>
+        ${row.day_cycle !== null ? `<span>循環日：Day ${esc(row.day_cycle)}</span>` : ''}
+        <span>分類來源：${esc(matchNote)}</span>
+      </div>
+      ${row.location.trim() !== '' ? `<div class="event-detail-meta"><span>📍 ${esc(row.location.trim())}</span></div>` : ''}
+      ${row.description.trim() !== '' ? `<p class="event-desc">${esc(row.description.trim())}</p>` : ''}
+      <div class="filter-row">
+        <span class="filter-label">分類</span>
+        <div class="seg-group">
+          ${relOptions
+            .map(([rel, label]) => {
+              const isExact = cls.source === 'exact' && cls.relevance === rel
+              const isInherited = cls.source !== 'exact' && cls.relevance === rel
+              const clsName = isExact
+                ? `active-exact seg-${rel}`
+                : isInherited
+                  ? 'active-inherited'
+                  : ''
+              return `<button type="button" class="seg-btn ${clsName}" data-action="set-title-relevance" data-title="${esc(row.title.trim())}" data-rel="${rel}" aria-pressed="${cls.relevance === rel}">${label}</button>`
+            })
+            .join('')}
+        </div>
+      </div>
+    </div>`
+}
+
+function classifyPanelMarkup(state: AppState, summaries: DistinctTitleSummary[]): string {
+  const unclassifiedTotal = countUnclassifiedTitles(summaries)
+  const classifiedTotal = summaries.length - unclassifiedTotal
+  const keywordRules = state.relevanceRules
+    .filter((r) => r.match_type === 'keyword')
+    .sort((a, b) => a.pattern.localeCompare(b.pattern, 'zh-Hant'))
+
+  let body = ''
+  if (classifySubTab === 'titles') {
+    const q = classifySearch.trim().toLowerCase()
+    const qNorm = normalizeEventTitle(classifySearch)
+    const filtered = summaries.filter((s) => {
+      if (classifyTitleFilter === 'unclassified' && !s.unclassified) return false
+      if (classifyTitleFilter === 'classified' && s.unclassified) return false
+      if (q !== '' && !s.displayTitle.toLowerCase().includes(q) && !s.key.includes(qNorm)) {
+        return false
+      }
+      return true
+    })
+    const visible = filtered.slice(0, classifyTitleLimit)
+    const relOptions: Array<[EventRelevance, string]> = [
+      ['linked', '相關'],
+      ['context', '參考'],
+      ['noise', '忽略'],
+    ]
+    body = `
+      <div class="filter-top">
+        <input id="classify-search-input" class="filter-search" type="search" placeholder="搜尋事件標題…" autocomplete="off" value="${esc(classifySearch)}" />
+        <button type="button" class="chip${classifyTitleFilter === 'unclassified' ? ' active' : ''}" data-action="classify-filter" data-value="unclassified">未分類 (${unclassifiedTotal})</button>
+        <button type="button" class="chip${classifyTitleFilter === 'classified' ? ' active' : ''}" data-action="classify-filter" data-value="classified">已分類 (${classifiedTotal})</button>
+        <button type="button" class="chip${classifyTitleFilter === 'all' ? ' active' : ''}" data-action="classify-filter" data-value="all">全部 (${summaries.length})</button>
+      </div>
+      <ul class="classify-list">
+        ${
+          visible.length === 0
+            ? '<li class="empty">此分組沒有事件標題</li>'
+            : visible
+                .map((s) => {
+                  const subParts = [`${s.count} 次`]
+                  if (s.calendars.length > 0) subParts.push(s.calendars.join('、'))
+                  if (s.classification.source === 'exact') subParts.push('精準規則')
+                  else if (
+                    s.classification.source === 'keyword' &&
+                    s.classification.matchedRule !== null
+                  ) {
+                    subParts.push(`關鍵字「${s.classification.matchedRule.pattern}」`)
+                  }
+                  return `
+                    <li class="classify-row">
+                      <div class="classify-info">
+                        <span class="classify-title">${esc(s.displayTitle)}</span>
+                        <span class="classify-sub">${esc(subParts.join(' · '))}</span>
+                      </div>
+                      <div class="seg-group">
+                        ${relOptions
+                          .map(([rel, label]) => {
+                            const isExact =
+                              s.classification.source === 'exact' &&
+                              s.classification.relevance === rel
+                            const isInherited =
+                              s.classification.source !== 'exact' &&
+                              s.classification.relevance === rel
+                            const clsName = isExact
+                              ? `active-exact seg-${rel}`
+                              : isInherited
+                                ? 'active-inherited'
+                                : ''
+                            return `<button type="button" class="seg-btn ${clsName}" data-action="set-title-relevance" data-title="${esc(s.displayTitle)}" data-rel="${rel}" aria-pressed="${s.classification.relevance === rel}">${label}</button>`
+                          })
+                          .join('')}
+                      </div>
+                    </li>`
+                })
+                .join('')
+        }
+      </ul>
+      ${
+        filtered.length > visible.length
+          ? `<div style="text-align:center"><button type="button" class="btn ghost small" data-action="classify-show-more">顯示更多（尚餘 ${filtered.length - visible.length} 項）</button></div>`
+          : ''
+      }`
+  } else {
+    body = `
+      <div class="add-row" style="margin:0">
+        <input id="classify-keyword-input" type="text" maxlength="60" placeholder="新增關鍵字（例如：STEM）" autocomplete="off" />
+        <select id="classify-keyword-rel" aria-label="規則分類">
+          <option value="linked">相關</option>
+          <option value="context">參考</option>
+          <option value="noise">忽略</option>
+        </select>
+        <button type="button" class="btn small" data-action="add-keyword-rule">新增</button>
+      </div>
+      <ul class="classify-list">
+        ${
+          keywordRules.length === 0
+            ? '<li class="empty">尚無關鍵字規則</li>'
+            : keywordRules
+                .map(
+                  (r) => `
+                  <li class="classify-row">
+                    <div class="classify-info">
+                      <span class="classify-title">${esc(r.pattern)}</span>
+                    </div>
+                    <span class="rel-pill ${esc(r.relevance)}">${esc(RELEVANCE_ZH[r.relevance as EventRelevance] ?? r.relevance)}</span>
+                    <button type="button" class="btn ghost small" data-action="delete-rule" data-rule-id="${esc(r.id)}">移除</button>
+                  </li>`,
+                )
+                .join('')
+        }
+      </ul>`
+  }
+
+  return `
+    <div class="classify-panel">
+      <div class="classify-tabs">
+        <button type="button" class="chip${classifySubTab === 'titles' ? ' active' : ''}" data-action="classify-subtab" data-value="titles">標題規則（優先）</button>
+        <button type="button" class="chip${classifySubTab === 'keywords' ? ' active' : ''}" data-action="classify-subtab" data-value="keywords">關鍵字規則（${keywordRules.length}）</button>
+      </div>
+      ${body}
+    </div>`
 }
 
 /** toggle in-flight 時 markup 路徑嘅不可操作標示：busy 就輸出 aria-disabled
@@ -1044,13 +1779,15 @@ function wireDelegation(): void {
     releaseGestureRender()
   })
   // 拖出視窗／喺 fixed 覆蓋層（#toast）放開時 app 收唔到事件——window capture 補底。
+  // D17：用 pointerUpEpoch 標記當前手勢，快速連續點擊時過期 timer 唔會干擾新手勢。
   window.addEventListener(
     'pointerup',
     (event) => {
       if (!event.isPrimary) return
-      // 保險：若 click 唔會嚟（例如拖出窗口），下一個 macrotask 釋放。
-      // click 已在 pointerup 後同步派發，finally 會先清；此處為 idempotent no-op。
-      setTimeout(releaseGestureRender, 0)
+      const epoch = ++pointerUpEpoch
+      setTimeout(() => {
+        if (epoch === pointerUpEpoch) releaseGestureRender()
+      }, 0)
     },
     true,
   )
@@ -1121,6 +1858,7 @@ function resolveGestureTarget(target: Element): {
   actionEl: HTMLElement | null
   tagEl: HTMLElement | null
   rowEl: HTMLElement | null
+  eventRowEl: HTMLElement | null
 } {
   const actionEl = target.closest<HTMLElement>('[data-action]')
   const tagEl = actionEl === null ? target.closest<HTMLElement>('[data-tag]') : null
@@ -1128,7 +1866,14 @@ function resolveGestureTarget(target: Element): {
     actionEl === null && tagEl === null && target.closest('.task-detail') === null
       ? target.closest<HTMLElement>('.task-row')
       : null
-  return { actionEl, tagEl, rowEl }
+  const eventRowEl =
+    actionEl === null &&
+    tagEl === null &&
+    rowEl === null &&
+    target.closest('.event-detail') === null
+      ? target.closest<HTMLElement>('.event-row.clickable')
+      : null
+  return { actionEl, tagEl, rowEl, eventRowEl }
 }
 
 /**
@@ -1165,7 +1910,14 @@ function onPointerDown(event: PointerEvent): void {
   // 草稿由 tagDrafts 承擔。
   pendingGesture = gesture
   suppressRenderUntilClick = true
-  if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
+  if (
+    gesture.actionEl === null &&
+    gesture.tagEl === null &&
+    gesture.rowEl === null &&
+    gesture.eventRowEl === null
+  ) {
+    return
+  }
   // N3：某啲 IME 路徑只 blur／唔出 compositionend（Safari 次序、切換 IME）——
   // pointerdown 視為組字已結束，清 flag 就夠：之後任何 setState → scheduleRender
   // 唔會被 composing 擋住，render 照出；compositionRenderPending 由下一次 flush
@@ -1197,15 +1949,23 @@ function onClick(event: MouseEvent): void {
     if (event.detail === 0) {
       // 鍵盤啟動（Enter/Space）：先落實焦點欄位，再由 target 現場解析派發。
       commitFocusedField()
-      const { actionEl, tagEl, rowEl } = resolveGestureTarget(target)
+      const { actionEl, tagEl, rowEl, eventRowEl } = resolveGestureTarget(target)
       if (actionEl !== null) void runAction(actionEl)
       else if (tagEl !== null) void toggleTaskTag(tagEl)
-      else if (rowEl !== null) toggleExpand(rowEl) // 行唔 focusable，鍵盤理論上到唔到；對稱保留
+      else if (rowEl !== null) toggleExpand(rowEl)
+      else if (eventRowEl !== null) toggleEventExpand(eventRowEl)
       return
     }
     // 指標 tap：用 pointerdown 鎖定嘅目標（頂部已 snapshot），唔理 click 自家 target。
     if (gesture === null) return // 防禦：不變式話 detail>0 前必有 primary pointerdown 覆寫
-    if (gesture.actionEl === null && gesture.tagEl === null && gesture.rowEl === null) return
+    if (
+      gesture.actionEl === null &&
+      gesture.tagEl === null &&
+      gesture.rowEl === null &&
+      gesture.eventRowEl === null
+    ) {
+      return
+    }
     // gate 過咗（非空白手勢）先 commit：dirty 值喺 DOM 到 click 仍然喺度，而家落實。
     // commit 觸發嘅 render 動唔到派發——下面用嘅係鎖定 element reference，dataset
     // 喺節點被 innerHTML 換走後仍讀得到。
@@ -1213,6 +1973,7 @@ function onClick(event: MouseEvent): void {
     if (gesture.actionEl !== null) void runAction(gesture.actionEl)
     else if (gesture.tagEl !== null) void toggleTaskTag(gesture.tagEl)
     else if (gesture.rowEl !== null) toggleExpand(gesture.rowEl)
+    else if (gesture.eventRowEl !== null) toggleEventExpand(gesture.eventRowEl)
   } finally {
     releaseGestureRender()
   }
@@ -1248,16 +2009,52 @@ function onFocusOut(event: FocusEvent): void {
   }
 }
 
-/** select / date 揀完即存（change 喺 blur 前fire）。 */
+/** select / date 揀完即存（change 喺 blur 前fire），亦處理篩選日期範圍輸入。 */
 function onChange(event: Event): void {
   const target = event.target
   if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return
+  if (target instanceof HTMLInputElement && handleFilterDateChange(target)) return
   const field = target.dataset.field
   if (field === undefined) return
   commitField(target, field)
 }
 
-/** 筆記 textarea 自動高度（唔 commit——blur 先存）；兩個標籤輸入框草稿即時入 tagDrafts。 */
+function handleFilterDateChange(input: HTMLInputElement): boolean {
+  const tf = store.getState().taskFilter
+  const ef = store.getState().eventFilter
+  switch (input.id) {
+    case 'task-due-from':
+      store.setState({ taskFilter: { ...tf, dueFrom: input.value } })
+      return true
+    case 'task-due-to':
+      store.setState({ taskFilter: { ...tf, dueTo: input.value } })
+      return true
+    case 'task-created-from':
+      store.setState({ taskFilter: { ...tf, createdFrom: input.value } })
+      return true
+    case 'task-created-to':
+      store.setState({ taskFilter: { ...tf, createdTo: input.value } })
+      return true
+    case 'task-completed-from':
+      store.setState({ taskFilter: { ...tf, completedFrom: input.value } })
+      return true
+    case 'task-completed-to':
+      store.setState({ taskFilter: { ...tf, completedTo: input.value } })
+      return true
+    case 'event-date-from':
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...ef, dateFrom: input.value } })
+      return true
+    case 'event-date-to':
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...ef, dateTo: input.value } })
+      return true
+    default:
+      return false
+  }
+}
+
+/** 筆記 textarea 自動高度（唔 commit——blur 先存）；兩個標籤輸入框草稿即時入 tagDrafts；篩選搜尋框即時過濾。 */
 function onInput(event: Event): void {
   const target = event.target
   if (target instanceof HTMLTextAreaElement) autosize(target)
@@ -1269,6 +2066,17 @@ function onInput(event: Event): void {
       }
     } else if (target.id === 'manage-tag-input') {
       saveDraft(tagDrafts, MANAGE_DRAFT_KEY, target.value)
+    } else if (target.id === 'task-filter-keyword') {
+      const tf = store.getState().taskFilter
+      store.setState({ taskFilter: { ...tf, keyword: target.value } })
+    } else if (target.id === 'event-filter-keyword') {
+      eventsDisplayLimit = 200
+      const ef = store.getState().eventFilter
+      store.setState({ eventFilter: { ...ef, keyword: target.value } })
+    } else if (target.id === 'classify-search-input') {
+      classifySearch = target.value
+      classifyTitleLimit = 50
+      scheduleRender()
     }
   }
 }
@@ -1294,6 +2102,9 @@ function onKeyDown(event: KeyboardEvent): void {
   } else if (target.id === 'manage-tag-input') {
     event.preventDefault()
     void addCatalogTag()
+  } else if (target.id === 'classify-keyword-input') {
+    event.preventDefault()
+    void addKeywordRuleFlow()
   }
 }
 
@@ -1354,14 +2165,287 @@ async function runAction(el: HTMLElement): Promise<void> {
     case 'toggle-park':
       await togglePark(el.dataset.taskId ?? '')
       break
+    case 'switch-tab':
+      switchTab((el.dataset.tab ?? 'home') as AppTab)
+      break
+    case 'toggle-task-adv':
+      store.setState({ taskFilterAdvancedOpen: !store.getState().taskFilterAdvancedOpen })
+      break
+    case 'reset-task-filter':
+      store.setState({ taskFilter: createDefaultTaskFilter() })
+      break
+    case 'tf-status':
+      toggleTaskFilterItem('statuses', el.dataset.value as TaskStatus)
+      break
+    case 'tf-tag':
+      toggleTaskFilterItem('tags', el.dataset.value ?? '')
+      break
+    case 'tf-priority':
+      toggleTaskFilterItem('priorities', el.dataset.value as TaskPriority)
+      break
+    case 'tf-category':
+      toggleTaskFilterItem('categories', el.dataset.value ?? '')
+      break
+    case 'tf-due-mode': {
+      const mode = (el.dataset.value ?? 'all') as TaskDueMode
+      store.setState({ taskFilter: { ...store.getState().taskFilter, dueMode: mode } })
+      break
+    }
+    case 'tf-created-mode': {
+      const mode = (el.dataset.value ?? 'all') as TaskCreatedMode
+      store.setState({ taskFilter: { ...store.getState().taskFilter, createdMode: mode } })
+      break
+    }
+    case 'tf-completed-mode': {
+      const mode = (el.dataset.value ?? 'all') as TaskCompletedMode
+      const tf = store.getState().taskFilter
+      // 揀咗完成日篩選時自動納入「已完成」，避免用戶見到全空清單而困惑
+      const statuses =
+        mode !== 'all' && !tf.statuses.includes('done')
+          ? ([...tf.statuses, 'done'] as TaskStatus[])
+          : tf.statuses
+      store.setState({ taskFilter: { ...tf, completedMode: mode, statuses } })
+      break
+    }
+    case 'toggle-event-adv':
+      store.setState({ eventFilterAdvancedOpen: !store.getState().eventFilterAdvancedOpen })
+      break
+    case 'reset-event-filter':
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: createDefaultEventFilter() })
+      break
+    case 'ef-rel':
+      toggleEventFilterItem('relevances', el.dataset.value as EventRelevance)
+      break
+    case 'ef-date-mode': {
+      const mode = (el.dataset.value ?? 'today') as EventDateMode
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...store.getState().eventFilter, dateMode: mode } })
+      break
+    }
+    case 'ef-day':
+      toggleEventFilterItem('dayCycles', el.dataset.value ?? '')
+      break
+    case 'ef-weekday': {
+      const wd = Number(el.dataset.value)
+      if (!Number.isNaN(wd)) toggleEventFilterItem('weekdays', wd)
+      break
+    }
+    case 'ef-cal':
+      toggleEventFilterItem('sourceCalendars', el.dataset.value ?? '')
+      break
+    case 'ef-allday': {
+      const mode = (el.dataset.value ?? 'all') as EventAllDayMode
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...store.getState().eventFilter, allDayMode: mode } })
+      break
+    }
+    case 'ef-tod':
+      toggleEventFilterItem('timeOfDay', el.dataset.value as EventTimeOfDay)
+      break
+    case 'ef-account': {
+      const account = (el.dataset.value ?? 'all') as EventAccountFilter
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...store.getState().eventFilter, account } })
+      break
+    }
+    case 'ef-has-location': {
+      const ef = store.getState().eventFilter
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...ef, hasLocation: !ef.hasLocation } })
+      break
+    }
+    case 'ef-has-desc': {
+      const ef = store.getState().eventFilter
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...ef, hasDescription: !ef.hasDescription } })
+      break
+    }
+    case 'ef-hide-cancelled': {
+      const ef = store.getState().eventFilter
+      eventsDisplayLimit = 200
+      store.setState({ eventFilter: { ...ef, hideCancelled: !ef.hideCancelled } })
+      break
+    }
+    case 'events-show-more':
+      eventsDisplayLimit += 200
+      scheduleRender()
+      break
+    case 'toggle-classify':
+      store.setState({ classifyOpen: !store.getState().classifyOpen })
+      break
+    case 'classify-subtab':
+      classifySubTab = el.dataset.value === 'keywords' ? 'keywords' : 'titles'
+      scheduleRender()
+      break
+    case 'classify-filter': {
+      const v = el.dataset.value
+      classifyTitleFilter = v === 'classified' || v === 'all' ? v : 'unclassified'
+      classifyTitleLimit = 50
+      scheduleRender()
+      break
+    }
+    case 'classify-show-more':
+      classifyTitleLimit += 50
+      scheduleRender()
+      break
+    case 'set-title-relevance':
+      await setTitleRelevanceFlow(
+        el.dataset.title ?? '',
+        (el.dataset.rel ?? 'context') as EventRelevance,
+      )
+      break
+    case 'add-keyword-rule':
+      await addKeywordRuleFlow()
+      break
+    case 'delete-rule':
+      await deleteRuleFlow(el.dataset.ruleId ?? '')
+      break
     default:
       break
   }
 }
 
+function switchTab(nextTab: AppTab): void {
+  const valid: AppTab = nextTab === 'tasks' || nextTab === 'events' ? nextTab : 'home'
+  if (store.getState().tab === valid) return
+  tagInputTaskId = null
+  store.setState({ tab: valid, expandedTaskId: null, expandedEventId: null })
+  try {
+    history.replaceState(null, '', valid === 'home' ? '#home' : `#${valid}`)
+  } catch {
+    // 忽略特殊環境下 replaceState 限制
+  }
+  window.scrollTo({ top: 0 })
+  if (
+    (valid === 'tasks' && !store.getState().allTasksLoaded) ||
+    (valid === 'events' && !store.getState().allEventsLoaded)
+  ) {
+    void loadSecondaryData()
+  }
+}
+
+function toggleTaskFilterItem<K extends 'statuses' | 'tags' | 'priorities' | 'categories'>(
+  key: K,
+  value: AppState['taskFilter'][K][number],
+): void {
+  const tf = store.getState().taskFilter
+  const list = tf[key] as Array<typeof value>
+  const next = list.includes(value) ? list.filter((x) => x !== value) : [...list, value]
+  store.setState({ taskFilter: { ...tf, [key]: next } })
+}
+
+function toggleEventFilterItem<
+  K extends 'relevances' | 'dayCycles' | 'weekdays' | 'sourceCalendars' | 'timeOfDay',
+>(key: K, value: AppState['eventFilter'][K][number]): void {
+  const ef = store.getState().eventFilter
+  const list = ef[key] as Array<typeof value>
+  const next = list.includes(value) ? list.filter((x) => x !== value) : [...list, value]
+  eventsDisplayLimit = 200
+  store.setState({ eventFilter: { ...ef, [key]: next } })
+}
+
+function toggleEventExpand(rowEl: HTMLElement): void {
+  const id = rowEl.dataset.eventId
+  if (id === undefined || id === '') return
+  const current = store.getState().expandedEventId
+  store.setState({ expandedEventId: current === id ? null : id })
+}
+
+/**
+ * 設定或切換單一事件標題嘅精準規則（Layer 1）：
+ * - 若該標題已有同一 relevance 嘅 exact 規則 → 刪除該 exact 規則（退回關鍵字／未分類）
+ * - 若已有唔同 relevance 嘅 exact 規則 → 更新為新 relevance
+ * - 否則 → 新增 exact 規則
+ */
+async function setTitleRelevanceFlow(rawTitle: string, relevance: EventRelevance): Promise<void> {
+  const c = client
+  const title = rawTitle.trim()
+  const key = normalizeEventTitle(title)
+  if (c === null || key === '') return
+
+  const existing = store
+    .getState()
+    .relevanceRules.find(
+      (r) => r.match_type === 'exact' && (r.pattern_key ?? normalizeEventTitle(r.pattern)) === key,
+    )
+
+  try {
+    if (existing !== undefined && existing.relevance === relevance) {
+      await withPendingWrite(() => deleteRelevanceRule(c, existing.id))
+      removeRelevanceRule(store, existing.id)
+      showToast(`已移除「${title}」精準規則`)
+    } else if (existing !== undefined) {
+      const updated = await withPendingWrite(() => updateRelevanceRule(c, existing.id, { relevance }))
+      mergeRelevanceRule(store, updated)
+    } else {
+      const inserted = await withPendingWrite(() =>
+        insertRelevanceRule(c, 'exact', title, relevance),
+      )
+      mergeRelevanceRule(store, inserted)
+    }
+  } catch (error) {
+    console.warn('[setTitleRelevance] 失敗', error)
+    showToast(ACTION_FAILED_TOAST)
+  }
+}
+
+/** 新增第二層關鍵字規則（若已有同正規化關鍵字則更新其 relevance）。 */
+async function addKeywordRuleFlow(): Promise<void> {
+  const c = client
+  if (c === null || addingKeywordRule) return
+  const input = document.getElementById('classify-keyword-input')
+  const relEl = document.getElementById('classify-keyword-rel')
+  if (!(input instanceof HTMLInputElement)) return
+  const pattern = input.value.trim()
+  const key = normalizeEventTitle(pattern)
+  if (key === '') {
+    input.focus()
+    return
+  }
+  const relevance = (
+    relEl instanceof HTMLSelectElement ? relEl.value : 'linked'
+  ) as EventRelevance
+  addingKeywordRule = true
+  setActionBusy('add-keyword-rule', true)
+  try {
+    const existing = store
+      .getState()
+      .relevanceRules.find(
+        (r) =>
+          r.match_type === 'keyword' && (r.pattern_key ?? normalizeEventTitle(r.pattern)) === key,
+      )
+    const row =
+      existing !== undefined
+        ? await withPendingWrite(() => updateRelevanceRule(c, existing.id, { pattern, relevance }))
+        : await withPendingWrite(() => insertRelevanceRule(c, 'keyword', pattern, relevance))
+    mergeRelevanceRule(store, row)
+    skipDraftRestore.add('classify-keyword-input')
+    input.value = ''
+  } catch (error) {
+    console.warn('[addKeywordRule] 失敗', error)
+    showToast(INSERT_FAILED_TOAST)
+  } finally {
+    addingKeywordRule = false
+    setActionBusy('add-keyword-rule', false)
+  }
+}
+
+async function deleteRuleFlow(ruleId: string): Promise<void> {
+  const c = client
+  if (c === null || ruleId === '') return
+  try {
+    await withPendingWrite(() => deleteRelevanceRule(c, ruleId))
+    removeRelevanceRule(store, ruleId)
+  } catch (error) {
+    console.warn('[deleteRule] 失敗', error)
+    showToast(ACTION_FAILED_TOAST)
+  }
+}
+
 /** R3-1：done→todo、其餘（todo/park）→done；park 唔還原。 */
 async function toggleDone(taskId: string): Promise<void> {
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task === undefined) return
   const key = toggleKey(taskId, 'toggle-done')
   // Req2：同一任務同一控制 in-flight——靜靜 return，唔寫入、唔 toast、唔改狀態；
@@ -1390,7 +2474,7 @@ async function toggleDone(taskId: string): Promise<void> {
  *  樂觀更新 + 失敗還原 + toast 全部由 runOptimistic 統一（§4.4），唔另寫一套。 */
 async function togglePin(taskId: string): Promise<void> {
   // task snapshot 喺 begin 前攞——pinPatch 計嘅係 pre-toggle 值，語義不變。
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task === undefined) return
   const key = toggleKey(taskId, 'toggle-pin')
   // Req2：同一任務同一控制 in-flight——靜靜 return，唔寫入、唔 toast、唔改狀態。
@@ -1408,7 +2492,7 @@ async function togglePin(taskId: string): Promise<void> {
  *  樂觀更新 + 失敗還原 + toast 全部由 runOptimistic 統一（§4.4），唔另寫一套。 */
 async function togglePark(taskId: string): Promise<void> {
   // task snapshot 喺 begin 前攞——parkPatch 計嘅係 pre-toggle 值，語義不變。
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task === undefined) return
   if (task.status === 'done') return // 完成任務冇暫緩控制；防舊 DOM 殘留
   const key = toggleKey(taskId, 'toggle-park')
@@ -1427,7 +2511,7 @@ async function toggleTaskTag(el: HTMLElement): Promise<void> {
   const taskId = el.dataset.taskId
   const name = el.dataset.tag
   if (taskId === undefined || name === undefined || name === '') return
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task === undefined) return
   await runOptimistic(taskId, { tags: toggleTagOnTask(task, name) })
 }
@@ -1510,7 +2594,7 @@ function commitField(
 ): void {
   const taskId = el.dataset.taskId
   if (taskId === undefined || taskId === '') return
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task === undefined) return
   let patch: TaskPatch | null = null
   let revert = false
@@ -1602,7 +2686,7 @@ async function addTagToTask(taskId: string): Promise<void> {
   mergeTag(store, row) // 本地即刻有（realtime INSERT 稍後 confirm，upsert 冪突）
   tagInputTaskId = null
   clearDraft(tagDrafts, taskDraftKey(taskId)) // 提交成功 → 清草稿（驗證失敗／insertTag 失敗嘅早退路徑行唔到呢步，草稿自然保留）
-  const task = store.getState().tasks.find((t) => t.id === taskId)
+  const task = findTaskById(taskId)
   if (task !== undefined && !task.tags.includes(name)) {
     // N7：insertTag 已成功——tag 已寫入 public.tags（design D2 接受嘅中間態），
     // 呢個失敗唔係「已還原」，用專屬文案講清楚。
@@ -1671,7 +2755,7 @@ async function removeCatalogTag(name: string): Promise<void> {
   }
   let strippedAny = false // N7：一行都未成功更新過 → 失敗唔係「部分已更新」
   for (const update of stripTag(rows, name)) {
-    if (store.getState().tasks.some((task) => task.id === update.id)) {
+    if (findTaskById(update.id) !== undefined) {
       const success = await runOptimistic(update.id, { tags: update.tags })
       if (!success) {
         // m2/N7：前面行已寫入 DB →「部分已更新」；第一行就失敗 → 乜都冇更新過，
@@ -1705,7 +2789,7 @@ async function removeCatalogTag(name: string): Promise<void> {
 
 /** R3-3 刪除任務兩步確認：展開區按鈕 → <dialog> → 確認先 UPDATE deleted_at（唔發 DELETE）。 */
 async function deleteTaskFlow(taskId: string): Promise<void> {
-  if (taskId === '' || !store.getState().tasks.some((task) => task.id === taskId)) return
+  if (taskId === '' || findTaskById(taskId) === undefined) return
   const confirmed = await confirmDialog(DELETE_CONFIRM_TEXT)
   if (!confirmed) return // 取消／Esc／click outside → 任務不變
   const deleted = await runOptimistic(taskId, { deleted_at: new Date().toISOString() })

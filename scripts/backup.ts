@@ -40,6 +40,7 @@ const TABLES: Array<{ name: string; pk: string }> = [
   { name: 'cycle_days', pk: 'date' },
   { name: 'tags', pk: 'name' },
   { name: 'system_meta', pk: 'key' },
+  { name: 'event_relevance_rules', pk: 'id' },
 ]
 
 // ---------------------------------------------------------------------------

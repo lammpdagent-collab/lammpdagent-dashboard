@@ -11,17 +11,20 @@ export type EventRow = T['events']['Row']
 export type SystemMetaRow = T['system_meta']['Row']
 export type TagRow = T['tags']['Row']
 export type CycleDayRow = T['cycle_days']['Row']
+export type EventRelevanceRuleRow = T['event_relevance_rules']['Row']
 
 /**
  * CHECK 欄位嘅聯集型別：gen types 對 text + CHECK constraint 只會出 string，
- * 呢幾個 union 鏡像 Phase 1 migration（20261126004259）嘅 CHECK——
- * 改 DB 枚舉值時兩處一齊改。執行期值由 CHECK constraint 保證。
+ * 呢幾個 union 鏡像 migration 嘅 CHECK——改 DB 枚舉值時兩處一齊改。
  */
 export type TaskStatus = 'todo' | 'done' | 'park'
 export type TaskPriority = 'critical' | 'high' | 'medium' | 'low'
 export type SyncSource = 'personal' | 'work'
+export type EventRelevance = 'linked' | 'context' | 'noise'
+export type RelevanceMatchType = 'exact' | 'keyword'
 
 export type AppView = 'loading' | 'login' | 'blocked' | 'ready' | 'error'
+export type AppTab = 'home' | 'tasks' | 'events'
 
 export interface UpcomingDay {
   dateStr: string
