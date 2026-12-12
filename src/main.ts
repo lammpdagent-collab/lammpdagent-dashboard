@@ -207,6 +207,7 @@ let classifyTitleFilter: 'unclassified' | 'classified' | 'all' = 'unclassified'
 let classifyUseFilter = true
 let classifySearch = ''
 let classifyTitleLimit = 50
+let resetClassifyScroll = false
 let eventsDisplayLimit = 200
 let loadingSecondary = false
 let addingKeywordRule = false
@@ -693,10 +694,31 @@ function releaseGestureRender(): void {
   scheduleRender()
 }
 
+const SCROLL_PRESERVE_SELECTORS = ['.classify-list', '.filter-advanced'] as const
+
+function captureScrollPositions(): Map<string, number> {
+  const positions = new Map<string, number>()
+  for (const sel of SCROLL_PRESERVE_SELECTORS) {
+    if (sel === '.classify-list' && resetClassifyScroll) continue
+    const el = app.querySelector<HTMLElement>(sel)
+    if (el !== null && el.scrollTop > 0) positions.set(sel, el.scrollTop)
+  }
+  resetClassifyScroll = false
+  return positions
+}
+
+function restoreScrollPositions(positions: Map<string, number>): void {
+  for (const [sel, top] of positions) {
+    const el = app.querySelector<HTMLElement>(sel)
+    if (el !== null) el.scrollTop = top
+  }
+}
+
 function render(): void {
   const state = store.getState()
   const focus = captureFocus()
   const drafts = captureDrafts()
+  const scrolls = captureScrollPositions()
   switch (state.view) {
     case 'loading':
       app.innerHTML = SKELETON_HTML
@@ -718,6 +740,7 @@ function render(): void {
   restoreFocus(focus)
   focusNewTagInputIfNeeded()
   autosizeAllNotes()
+  restoreScrollPositions(scrolls)
   renderDeferred = false
 }
 
@@ -2094,6 +2117,7 @@ function onInput(event: Event): void {
     } else if (target.id === 'classify-search-input') {
       classifySearch = target.value
       classifyTitleLimit = 50
+      resetClassifyScroll = true
       scheduleRender()
     }
   }
@@ -2294,17 +2318,20 @@ async function runAction(el: HTMLElement): Promise<void> {
       break
     case 'classify-subtab':
       classifySubTab = el.dataset.value === 'keywords' ? 'keywords' : 'titles'
+      resetClassifyScroll = true
       scheduleRender()
       break
     case 'classify-scope':
       classifyUseFilter = el.dataset.value !== 'all'
       classifyTitleLimit = 50
+      resetClassifyScroll = true
       scheduleRender()
       break
     case 'classify-filter': {
       const v = el.dataset.value
       classifyTitleFilter = v === 'classified' || v === 'all' ? v : 'unclassified'
       classifyTitleLimit = 50
+      resetClassifyScroll = true
       scheduleRender()
       break
     }
