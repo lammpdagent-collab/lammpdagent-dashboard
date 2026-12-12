@@ -204,6 +204,7 @@ let pointerUpEpoch = 0
 /** 管理分類面板 UI 局部狀態（唔入 store）。 */
 let classifySubTab: 'titles' | 'keywords' = 'titles'
 let classifyTitleFilter: 'unclassified' | 'classified' | 'all' = 'unclassified'
+let classifyUseFilter = true
 let classifySearch = ''
 let classifyTitleLimit = 50
 let eventsDisplayLimit = 200
@@ -1260,6 +1261,9 @@ function eventsViewMarkup(
   const f = state.eventFilter
   const sourceEvents = state.allEventsLoaded ? state.allEvents : state.events
   const filtered = filterEvents(sourceEvents, f, now, state.cycleDays)
+  const filteredTitleSummaries = summarizeDistinctTitles(filtered, state.relevanceRules, {
+    includeCancelled: !f.hideCancelled,
+  })
   const visibleEvents = filtered.slice(0, eventsDisplayLimit)
   const dateGroups = groupEventsByDate(visibleEvents, state.cycleDays)
   const calendars = extractSourceCalendars(sourceEvents)
@@ -1401,7 +1405,7 @@ function eventsViewMarkup(
         <h2>事件 <span class="result-count">（顯示 ${filtered.length} 筆）</span></h2>
         <button type="button" class="btn ghost small" data-action="toggle-classify">管理分類</button>
       </div>
-      ${state.classifyOpen ? classifyPanelMarkup(state, titleSummaries) : ''}
+      ${state.classifyOpen ? classifyPanelMarkup(state, titleSummaries, filteredTitleSummaries) : ''}
       ${!state.allEventsLoaded ? '<p class="loading-note">正在載入完整事件清單…</p>' : ''}
       ${
         dateGroups.length === 0
@@ -1505,9 +1509,14 @@ function eventDetailMarkup(row: EventRow, rules: readonly EventRelevanceRuleRow[
     </div>`
 }
 
-function classifyPanelMarkup(state: AppState, summaries: DistinctTitleSummary[]): string {
-  const unclassifiedTotal = countUnclassifiedTitles(summaries)
-  const classifiedTotal = summaries.length - unclassifiedTotal
+function classifyPanelMarkup(
+  state: AppState,
+  allSummaries: DistinctTitleSummary[],
+  filteredSummaries: DistinctTitleSummary[],
+): string {
+  const activeSummaries = classifyUseFilter ? filteredSummaries : allSummaries
+  const unclassifiedTotal = countUnclassifiedTitles(activeSummaries)
+  const classifiedTotal = activeSummaries.length - unclassifiedTotal
   const keywordRules = state.relevanceRules
     .filter((r) => r.match_type === 'keyword')
     .sort((a, b) => a.pattern.localeCompare(b.pattern, 'zh-Hant'))
@@ -1516,7 +1525,7 @@ function classifyPanelMarkup(state: AppState, summaries: DistinctTitleSummary[])
   if (classifySubTab === 'titles') {
     const q = classifySearch.trim().toLowerCase()
     const qNorm = normalizeEventTitle(classifySearch)
-    const filtered = summaries.filter((s) => {
+    const filtered = activeSummaries.filter((s) => {
       if (classifyTitleFilter === 'unclassified' && !s.unclassified) return false
       if (classifyTitleFilter === 'classified' && s.unclassified) return false
       if (q !== '' && !s.displayTitle.toLowerCase().includes(q) && !s.key.includes(qNorm)) {
@@ -1531,16 +1540,25 @@ function classifyPanelMarkup(state: AppState, summaries: DistinctTitleSummary[])
       ['noise', '忽略'],
     ]
     body = `
+      <div class="filter-row">
+        <span class="filter-label">範圍</span>
+        <button type="button" class="chip${classifyUseFilter ? ' active' : ''}" data-action="classify-scope" data-value="filtered" aria-pressed="${classifyUseFilter}">套用目前篩選 (${filteredSummaries.length})</button>
+        <button type="button" class="chip${!classifyUseFilter ? ' active' : ''}" data-action="classify-scope" data-value="all" aria-pressed="${!classifyUseFilter}">全部事件 (${allSummaries.length})</button>
+      </div>
       <div class="filter-top">
         <input id="classify-search-input" class="filter-search" type="search" placeholder="搜尋事件標題…" autocomplete="off" value="${esc(classifySearch)}" />
         <button type="button" class="chip${classifyTitleFilter === 'unclassified' ? ' active' : ''}" data-action="classify-filter" data-value="unclassified">未分類 (${unclassifiedTotal})</button>
         <button type="button" class="chip${classifyTitleFilter === 'classified' ? ' active' : ''}" data-action="classify-filter" data-value="classified">已分類 (${classifiedTotal})</button>
-        <button type="button" class="chip${classifyTitleFilter === 'all' ? ' active' : ''}" data-action="classify-filter" data-value="all">全部 (${summaries.length})</button>
+        <button type="button" class="chip${classifyTitleFilter === 'all' ? ' active' : ''}" data-action="classify-filter" data-value="all">全部 (${activeSummaries.length})</button>
       </div>
       <ul class="classify-list">
         ${
           visible.length === 0
-            ? '<li class="empty">此分組沒有事件標題</li>'
+            ? `<li class="empty">${
+                classifyUseFilter && filteredSummaries.length === 0 && allSummaries.length > 0
+                  ? '目前篩選條件下沒有事件，可調整上方篩選或切換「全部事件」'
+                  : '此分組沒有事件標題'
+              }</li>`
             : visible
                 .map((s) => {
                   const subParts = [`${s.count} 次`]
@@ -2276,6 +2294,11 @@ async function runAction(el: HTMLElement): Promise<void> {
       break
     case 'classify-subtab':
       classifySubTab = el.dataset.value === 'keywords' ? 'keywords' : 'titles'
+      scheduleRender()
+      break
+    case 'classify-scope':
+      classifyUseFilter = el.dataset.value !== 'all'
+      classifyTitleLimit = 50
       scheduleRender()
       break
     case 'classify-filter': {

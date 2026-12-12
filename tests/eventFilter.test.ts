@@ -138,6 +138,30 @@ describe('classifyEventTitle 與 summarizeDistinctTitles', () => {
     ])
     expect(countUnclassifiedTitles(summaries)).toBe(1)
   })
+
+  it('summarizeDistinctTitles 配合 filterEvents 只列出目前篩選範圍內嘅標題（含 includeCancelled 選項）', () => {
+    const rows = [
+      ev({ id: 'a1', source_calendar: '2. 學生相關', title: '放學 ICU' }),
+      ev({ id: 'b1', source_calendar: '1. 教師相關', title: '教師會議' }),
+      ev({
+        id: 'c1',
+        source_calendar: '2. 學生相關',
+        title: '已取消活動',
+        cancelled_at: '2026-12-12T00:00:00.000Z',
+      }),
+    ]
+    const filtered = filterEvents(
+      rows,
+      withFilter({ sourceCalendars: ['2. 學生相關'], hideCancelled: false }),
+      NOW,
+    )
+    expect(
+      summarizeDistinctTitles(filtered, rules, { includeCancelled: true }).map((s) => s.displayTitle),
+    ).toEqual(['已取消活動', '放學 ICU'])
+    expect(
+      summarizeDistinctTitles(filtered, rules, { includeCancelled: false }).map((s) => s.displayTitle),
+    ).toEqual(['放學 ICU'])
+  })
 })
 
 describe('filterEvents 與 groupEventsByDate', () => {

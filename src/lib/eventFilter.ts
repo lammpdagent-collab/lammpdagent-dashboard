@@ -165,8 +165,11 @@ export function classifyEventTitle(
 export function summarizeDistinctTitles(
   events: readonly EventRow[],
   rules: readonly EventRelevanceRuleRow[],
+  options?: { includeCancelled?: boolean },
 ): DistinctTitleSummary[] {
-  const deduped = dedupEventsForDisplay(events).filter((e) => e.cancelled_at === null)
+  const deduped = dedupEventsForDisplay(events).filter(
+    (e) => options?.includeCancelled === true || e.cancelled_at === null,
+  )
   const exactKeys = new Set<string>(
     rules
       .filter((r) => r.match_type === 'exact')
