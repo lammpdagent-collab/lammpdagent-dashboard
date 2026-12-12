@@ -1475,7 +1475,7 @@ function eventPageRowMarkup(
   const detail = expanded ? eventDetailMarkup(row, rules) : ''
 
   return `
-    <li class="event-row clickable${display.past ? ' past' : ''}${display.allDay ? ' allday' : ''}${expanded ? ' expanded' : ''}" data-event-id="${esc(row.id)}">
+    <li class="event-row clickable${row.relevance === 'linked' ? ' linked' : ''}${display.past ? ' past' : ''}${display.allDay ? ' allday' : ''}${expanded ? ' expanded' : ''}" data-event-id="${esc(row.id)}">
       <div class="event-main">
         <span class="ev-icon" aria-hidden="true">${icon}</span>
         <span class="ev-time">${esc(time)}</span>
@@ -1798,7 +1798,7 @@ function eventRowMarkup(row: EventRow, now: number): string {
       ? `進行中（至 ${formatHm(Date.parse(row.end_time))}）` // 跨日未結束
       : formatRange(Date.parse(row.start_time), Date.parse(row.end_time))
   return `
-    <li class="event-row${display.past ? ' past' : ''}${display.allDay ? ' allday' : ''}">
+    <li class="event-row${row.relevance === 'linked' ? ' linked' : ''}${display.past ? ' past' : ''}${display.allDay ? ' allday' : ''}">
       <span class="ev-icon" aria-hidden="true">${icon}</span>
       <span class="ev-time">${esc(time)}</span>
       <span class="ev-title">${esc(row.title)}</span>

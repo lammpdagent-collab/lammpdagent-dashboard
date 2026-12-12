@@ -21,6 +21,10 @@
         --warn-bg: #fef3c7;
         --warn-border: #fcd34d;
         --warn-text: #92400e;
+        --linked-bg: #ecfdf5;
+        --linked-border: #86efac;
+        --linked-accent: #22c55e;
+        --linked-text: #15803d;
       }
       * {
         box-sizing: border-box;
@@ -467,6 +471,14 @@
         color: var(--text);
         font-weight: 600;
       }
+      .event-row.linked {
+        background: var(--linked-bg);
+        border-color: var(--linked-border);
+        border-left: 3px solid var(--linked-accent);
+      }
+      .event-row.linked:not(.past) .ev-time {
+        color: var(--linked-text);
+      }
       /* 空狀態 */
       .empty {
         margin: 0.25rem 0;
@@ -701,8 +713,8 @@
         flex-shrink: 0;
       }
       .rel-pill.linked {
-        background: var(--accent-soft);
-        color: var(--accent);
+        background: #dcfce7;
+        color: var(--linked-text);
       }
       .rel-pill.context {
         background: #f3f4f6;
